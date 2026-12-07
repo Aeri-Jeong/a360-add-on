@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "a360kit"
+version = "0.1.0"
+description = "A360 Python 과제 공통 실행 규약 라이브러리"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+web = ["playwright>=1.45"]
+desktop = ["pywinauto>=0.6.8; sys_platform == 'win32'", "pillow>=10"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+a360kit = "a360kit.runner:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

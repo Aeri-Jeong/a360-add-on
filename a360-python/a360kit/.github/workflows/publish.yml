@@ -1,0 +1,36 @@
+# a360kit 배포: a360kit-v0.1.1 같은 태그를 push하면 테스트 후 wheel을 만들어
+# (1) 사내 PyPI 미러의 사내 전용(hosted) 저장소에 올리고 (2) launcher의 find_links 공용 폴더에도 복사한다.
+# 둘 중 하나만 써도 된다. 쓰지 않는 단계는 지우면 된다.
+name: publish-a360kit
+on:
+  push:
+    tags: ["a360kit-v*"]
+jobs:
+  publish:
+    runs-on: [self-hosted]          # 사내 러너 라벨에 맞게 수정
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: 버전 확인 (태그와 pyproject.toml이 같아야 함)
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#a360kit-v}"
+          PY_VER=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          test "$TAG_VER" = "$PY_VER" || { echo "태그 $TAG_VER 와 pyproject.toml $PY_VER 가 다릅니다"; exit 1; }
+      - name: 테스트
+        run: |
+          pip install -e ".[dev]"
+          pytest -q
+      - name: wheel 만들기
+        run: pip wheel . --no-deps -w dist
+      - name: 사내 PyPI 미러에 올리기
+        if: ${{ vars.PYPI_UPLOAD_URL != '' }}
+        env:
+          TWINE_USERNAME: ${{ secrets.PYPI_UPLOAD_USER }}
+          TWINE_PASSWORD: ${{ secrets.PYPI_UPLOAD_PASSWORD }}
+        run: |
+          pip install twine
+          twine upload --repository-url "${{ vars.PYPI_UPLOAD_URL }}" dist/*.whl
+      - name: 공용 wheel 폴더에 복사 (launcher find_links)
+        if: ${{ vars.WHEEL_SHARE != '' }}
+        run: cp dist/*.whl "${{ vars.WHEEL_SHARE }}/"

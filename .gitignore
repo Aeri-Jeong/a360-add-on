@@ -1,0 +1,30 @@
+# 빌드 산출물
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# 비밀값 / 로컬 설정
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+launcher.config.json
+*.db
+*.sqlite
+*.sqlite3
+
+# 사내 전용 폴더. 저장소에 절대 올리지 않는다
+inhouse/
+
+# OS / 편집기
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

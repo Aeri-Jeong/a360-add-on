@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "selector-api"
+version = "0.1.0"
+description = "셀렉터 저장소 조회 API (Runner는 DB에 직접 붙지 않고 이 API를 거친다)"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.1"]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["selector_api*"]
+
+[tool.setuptools.package-data]
+selector_api = ["admin.html"]

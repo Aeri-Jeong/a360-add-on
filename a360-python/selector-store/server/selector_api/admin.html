@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>셀렉터 변경 제안 승인</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{font-family:"Malgun Gothic",system-ui,sans-serif;margin:24px;max-width:1000px;color:#1f2328}
+h1{font-size:20px} .bar{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}
+input{padding:6px 8px;border:1px solid #c9ccd1;border-radius:6px}
+button{padding:6px 12px;border:1px solid #c9ccd1;border-radius:6px;background:#fff;cursor:pointer}
+button.ok{background:#1a7f37;color:#fff;border-color:#1a7f37} button.no{color:#b3261e}
+.card{border:1px solid #d8dbe0;border-radius:8px;padding:12px 14px;margin:10px 0}
+.key{font-weight:700} .meta{color:#59636e;font-size:13px;margin:4px 0 8px}
+table{border-collapse:collapse;width:100%;font-size:13px} td,th{border:1px solid #e3e5e8;padding:4px 6px;text-align:left;vertical-align:top}
+code{font-family:Consolas,monospace;word-break:break-all} .new{background:#e6f4ea} #msg{color:#b3261e}
+</style></head><body>
+<h1>셀렉터 변경 제안 승인</h1>
+<p>자동 복구나 시연 툴이 올린 제안입니다. 승인해야 과제들이 새 셀렉터를 씁니다.</p>
+<div class="bar">
+  <input id="token" type="password" placeholder="관리자 토큰" size="28">
+  <input id="who" placeholder="승인자 이름" size="14">
+  <button id="load">대기 중인 제안 불러오기</button><span id="msg"></span>
+</div>
+<div id="list"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) { if (k === "class") n.className = v; else n[k] = v; }
+  for (const kid of kids) n.append(kid);
+  return n;
+}
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: { "Authorization": "Bearer " + $("token").value, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.status);
+  return data;
+}
+function candTable(title, cands, added) {
+  const t = el("table", {}, el("tr", {}, el("th", {}, title), el("th", {}, "종류"), el("th", {}, "값")));
+  (cands || []).forEach((c, i) => {
+    const isNew = added && c.type === added.type && c.value === added.value;
+    t.append(el("tr", { class: isNew ? "new" : "" }, el("td", {}, String(i + 1) + "순위"), el("td", {}, c.type),
+      el("td", {}, el("code", {}, c.value))));
+  });
+  return t;
+}
+function after(p) {
+  const cur = p.current ? p.current.candidates : [];
+  if (p.change.candidates) return p.change.candidates;
+  if (p.change.add_candidate) {
+    const a = p.change.add_candidate, kept = cur.filter((c) => !(c.type === a.type && c.value === a.value));
+    const pos = Math.min(p.change.position || 0, kept.length);
+    return [...kept.slice(0, pos), a, ...kept.slice(pos)];
+  }
+  return cur;
+}
+async function decide(p, action) {
+  if (!$("who").value.trim()) { $("msg").textContent = "승인자 이름을 적어 주세요."; return; }
+  try { await api(`/v1/proposals/${p.id}/${action}`, { decided_by: $("who").value.trim() }); await load(); }
+  catch (e) { $("msg").textContent = "실패: " + e.message; }
+}
+async function load() {
+  $("msg").textContent = "";
+  try {
+    const { items } = await api("/v1/proposals?status=pending");
+    const list = $("list"); list.replaceChildren();
+    if (!items.length) list.append(el("p", {}, "대기 중인 제안이 없습니다."));
+    for (const p of items) {
+      const ev = p.evidence || {};
+      const meta = [`#${p.id}`, `출처 ${p.source}`, p.created_at,
+        ev.confidence != null ? `신뢰도 ${ev.confidence}` : "", ev.run_id ? `실행 ${ev.run_id}` : "",
+        ev.repo ? `과제 ${ev.repo}` : ""].filter(Boolean).join(" · ");
+      list.append(el("div", { class: "card" },
+        el("div", { class: "key" }, p.element_key + (p.current ? "" : " (신규)")),
+        el("div", { class: "meta" }, meta),
+        el("div", { class: "meta" }, (ev.reasons || []).join(", ")),
+        candTable("지금", p.current ? p.current.candidates : []),
+        el("div", { class: "meta" }, "승인하면 아래처럼 바뀝니다."),
+        candTable("승인 후", after(p), p.change.add_candidate),
+        el("div", { class: "bar" },
+          el("button", { class: "ok", onclick: () => decide(p, "approve") }, "승인"),
+          el("button", { class: "no", onclick: () => decide(p, "reject") }, "반려"))));
+    }
+  } catch (e) { $("msg").textContent = "불러오기 실패: " + e.message; }
+}
+$("load").onclick = load;
+</script></body></html>

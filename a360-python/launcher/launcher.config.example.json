@@ -1,0 +1,17 @@
+{
+  "github_api": "https://github.example.internal/api/v3",
+  "home": "C:/a360py",
+  "pip_index_url": "https://pypi-mirror.example.internal/simple",
+  "find_links": "\\\\fileserver\\a360py\\wheels",
+  "release_tag_pattern": "^release/\\d+\\.\\d+\\.\\d+$",
+  "require_github_release": true,
+  "keep_runs": 30,
+  "default_timeout_sec": 1800,
+  "artifact_share": "\\\\fileserver\\a360py-runs",
+  "share_on": "failure",
+  "share_keep_days": 30,
+  "task_env": {
+    "A360KIT_BROWSER_CHANNEL": "msedge",
+    "A360KIT_SELECTOR_API_URL": "https://selectors.example.internal"
+  }
+}

@@ -1,0 +1,6 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Swag Labs</title></head><body>
+<span class="title">Your Cart</span><div class="cart_list"></div><button id="checkout">Checkout</button>
+<script src="shop.js"></script><script>
+document.querySelector('.cart_list').innerHTML = cart().map(function (id) { return '<div class="cart_item">' + id + '</div>'; }).join('') || '<div>empty</div>';
+document.getElementById('checkout').addEventListener('click', function () { location.href = 'checkout-step-one.html'; });
+</script></body></html>

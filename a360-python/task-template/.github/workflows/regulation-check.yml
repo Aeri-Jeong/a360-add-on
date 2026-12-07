@@ -1,0 +1,29 @@
+# PR마다 규정 검수. 브랜치 보호 규칙에서 이 체크를 "필수"로 지정해야 머지가 막힌다.
+name: regulation-check
+on:
+  pull_request:
+  workflow_call:
+jobs:
+  check:
+    runs-on: [self-hosted]          # 사내 러너 라벨에 맞게 수정
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: 검수 도구 설치 (사내 미러)
+        run: pip install pyyaml ruff bandit pip-audit
+      - name: 사내 규정 검수
+        run: python regulation/check.py --json regulation-report.json
+      - name: 코드 품질 (ruff)
+        run: ruff check --select E9,F63,F7,F82,F401,F841 .
+      - name: 보안 패턴 (bandit)
+        run: bandit -q -r . -x ./tests,./regulation -ll
+      - name: 의존성 취약점 (pip-audit)
+        run: pip-audit -r requirements.lock --strict
+      - name: 테스트
+        run: |
+          pip install -r requirements.lock pytest
+          if [ -d tests ]; then pytest -q; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: regulation-report, path: regulation-report.json }

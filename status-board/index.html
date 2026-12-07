@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A360 Python 전환 현황판</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 업무 현황판. 차분하고 분명하게, 할 일이 먼저 보이게
+   IDEA: 역 플랫폼의 운행 안내판. 각 일이 어느 칸(차례)에 서 있는지
+   PICTURE: 첫 화면 전체 진행 막대(완료·진행·내 차례·시작 전) + 내 차례 카드
+   COLOUR and TYPE: 짙은 초록 바탕, 라임 화이트, 막힌 일은 코랄. Noto Sans KR
+   LAYOUT: 폰은 한 줄로 칸을 쌓고, 넓은 화면은 4칸 칸반 */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d1513);--ink:light-dark(#14201d,#e8efe9);--mut:light-dark(#5b6b66,#9fb0aa);--line:light-dark(#dfe7e3,#24322e);--card:light-dark(#f6f9f7,#15201d);--g:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--blue:light-dark(#1f6fb2,#7fb6e6)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip;word-break:keep-all}
+.band{padding:clamp(22px,4vw,52px) max(5vw,16px)}
+.top{background:var(--g);color:#fff}
+.top h1{font-size:clamp(26px,5vw,40px);line-height:1.15;margin:0 0 6px;font-weight:800;text-wrap:balance}
+.top p{margin:0;color:var(--lime);font-size:15px}
+.bar{display:flex;height:22px;border-radius:6px;overflow:hidden;margin:22px 0 10px;background:#0b5a4e}
+.bar span{display:block;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;color:#dfeee6}
+.legend b{font-size:20px;color:#fff;margin-inline-end:4px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:6px;vertical-align:1px}
+.next{margin-top:20px;background:#0b5a4e;border-radius:10px;padding:14px 16px;font-size:15px}
+.next strong{color:var(--lime)}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:14px max(5vw,16px);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}
+.tools span{font-size:14px;color:var(--mut);margin-inline-end:4px}
+.chip{font:inherit;font-size:15px;min-height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.chip[aria-pressed=true]{background:var(--g);color:#fff;border-color:var(--g)}
+.chip:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.board{display:grid;gap:26px;padding:22px max(5vw,16px) 8px}
+@media(min-width:1000px){.board{grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;align-items:start}}
+.lane h2{font-size:18px;margin:0 0 4px;display:flex;align-items:center;gap:8px}
+.lane h2 em{font-style:normal;font-size:14px;color:var(--mut);font-weight:500}
+.lane>p{margin:0 0 12px;font-size:14px;color:var(--mut)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px}
+.card h3{font-size:16px;margin:0 0 4px;line-height:1.4}
+.card p{margin:0;font-size:14.5px;color:var(--mut)}
+.card .meta{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;font-size:13px}
+.who{padding:1px 8px;border-radius:10px;font-weight:700;white-space:nowrap}
+.who.me{background:var(--coral);color:#fff}.who.cl{background:var(--g);color:#fff}.who.both{background:var(--lime);color:#00463c}
+.when{color:var(--mut);white-space:nowrap}
+.wait{display:block;margin-top:6px;font-size:13.5px;color:var(--coral);font-weight:500}
+.card ul{margin:6px 0 0;padding-inline-start:18px;font-size:14px;color:var(--mut)}
+.lane.done .card{padding:10px 14px}
+.empty{font-size:14px;color:var(--mut);padding:8px 0}
+.sec{max-width:900px}
+.sec h2{font-size:20px;margin:0 0 10px}
+.idea{border-left:0;font-size:15px;color:var(--mut)}
+.log{list-style:none;padding:0;margin:0}
+.log li{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
+.log time{color:var(--mut);white-space:nowrap;font-size:14px}
+a{color:var(--blue)}
+.views{display:flex;border:1px solid var(--line);border-radius:22px;overflow:hidden;margin-inline-end:10px}
+.views a{display:flex;align-items:center;min-height:44px;padding:0 16px;text-decoration:none;color:var(--ink);font-size:15px;background:var(--card)}
+.views a[aria-current=page]{background:var(--ink);color:var(--bg);font-weight:700}
+.views a:focus-visible{outline:3px solid var(--blue);outline-offset:-3px}
+.tools .sp{flex-basis:100%;height:0}@media(min-width:700px){.tools .sp{display:none}}
+#order{padding:18px 0 8px}
+#order>p{margin:0 max(5vw,16px) 12px;font-size:14px;color:var(--mut)}
+.rm{overflow-x:auto;padding:0 max(5vw,16px) 12px}
+.grid{display:grid;grid-template-columns:7.5em repeat(4,minmax(220px,1fr));min-width:calc(7.5em + 880px);border-top:1px solid var(--line)}
+.grid>div{border-bottom:1px solid var(--line);padding:10px 8px}
+.ph{background:var(--card);font-size:14px}.ph b{display:block;font-size:15px}.ph small{color:var(--mut);font-size:13px}
+.ph.now{background:var(--g);color:#fff}.ph.now small{color:var(--lime)}
+.gl{position:sticky;left:0;z-index:1;background:var(--bg);font-size:14px;border-inline-end:1px solid var(--line)}
+.ph.gl{background:var(--card)}
+.gl b{display:block;font-size:15px;line-height:1.35}.gl small{color:var(--mut);font-size:12.5px;line-height:1.3;display:block;margin-top:2px}
+.step{margin:0 0 8px;font-size:14px;line-height:1.4}
+.step summary{list-style:none;cursor:pointer;padding:7px 9px;border-radius:8px;background:var(--card);border:1px solid var(--line);display:flex;gap:6px;align-items:flex-start}
+.step summary::-webkit-details-marker{display:none}
+.step summary:focus-visible{outline:3px solid var(--blue)}
+.step .dot{flex:none;margin-top:4px}
+.step .who{font-size:12px;margin-inline-start:auto;flex:none}
+.step p{margin:6px 9px 0;color:var(--mut);font-size:13.5px}
+.step.done summary{opacity:.75}
+.step.me summary{border-color:var(--coral)}
+.key{display:flex;flex-wrap:wrap;gap:6px 14px;margin:10px max(5vw,16px) 0;font-size:13.5px;color:var(--mut)}
+[hidden]{display:none!important}
+.links{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:15px}
+@media(prefers-reduced-motion:no-preference){.bar span{transition:width .6s ease}}
+</style></head><body>
+<header class="band top">
+  <h1>A360 Python 전환 진행 현황</h1>
+  <p id="stamp">마지막 업데이트: 2026년 12월 6일 오전 11:51</p>
+  <div class="bar" id="bar" aria-hidden="true"></div>
+  <div class="legend" id="legend"></div>
+  <div class="next" id="next"></div>
+</header>
+<nav class="tools" aria-label="보기와 담당자 필터"><div class="views"><a href="#kanban" id="v-kanban">칸반</a><a href="#order" id="v-order">순서 보기</a></div><span class="sp"></span><span>담당</span>
+  <button class="chip" data-f="all" aria-pressed="true">전체</button>
+  <button class="chip" data-f="me" aria-pressed="false">내가 할 일</button>
+  <button class="chip" data-f="cl" aria-pressed="false">Claude가 할 일</button>
+</nav>
+<main><div class="board" id="board"></div>
+<section id="order" hidden><p>서브프로젝트(세로)를 작업 순서(가로)로 놓았습니다. 왼쪽에서 오른쪽으로 진행되고, 각 칸 안에서는 완료, 진행 중, 내 차례, 시작 전 순서입니다. 항목을 누르면 설명이 열립니다. 폰에서는 옆으로 밀어 보세요.</p>
+<div class="rm"><div class="grid" id="grid"></div></div><div class="key" id="key"></div></section></main>
+<section class="band sec">
+  <h2>아이디어 (확정된 일 아님)</h2>
+  <p class="idea">스킬 목록, 하네스, 마켓플레이스, 대화형 스크립트 만들기 같은 확장 아이디어는 <a href="https://claude.ai/artifact/C19QtWvkb68o78fzvbHVMh">아이디어 노트</a>에 따로 모아 두었습니다. 하기로 정해지면 이 현황판의 할 일로 옮깁니다.</p>
+</section>
+<section class="band sec">
+  <h2>변경 기록</h2>
+  <ul class="log" id="log"></ul>
+</section>
+<section class="band sec">
+  <h2>관련 문서</h2>
+  <div class="links">
+    <a href="https://claude.ai/artifact/QNqzJQNjFiRkCpmQkX2iGz">기획서</a>
+    <a href="https://claude.ai/artifact/8gyU2bvfVXkC26UBPFYJfw">시스템 구성도</a>
+    <a href="https://claude.ai/artifact/C19QtWvkb68o78fzvbHVMh">아이디어 노트</a>
+  </div>
+</section>
+<script>
+{
+// 상태: doing(진행 중), me(내 차례: 확인·결정·승인 필요), todo(시작 전), done(완료)
+// 담당: me(나), cl(Claude), both(함께)
+const LANES=[
+ {k:'me',t:'내 차례',d:'확인, 결정, 승인이 필요한 일. 결과를 대화창에 알려 주시면 다음 일로 이어집니다.',c:'var(--coral)'},
+ {k:'doing',t:'진행 중',d:'지금 작업하고 있는 일',c:'#7fd1b9'},
+ {k:'todo',t:'시작 전',d:'앞의 일이 끝나면 시작합니다',c:'#9aa9a4'},
+ {k:'done',t:'완료',d:'끝난 일과 확인 결과',c:'#7cc35a'}
+];
+const ITEMS=[
+ // 내 차례
+ {g:'B',p:2,s:'me',o:'me',t:'PC 폴더에 최신 코드 반영 승인',n:'PC의 Claude 앱에 뜨는 폴더 접근 승인 창을 눌러 주셔야 합니다. 폰에서는 할 수 없어요.',x:'PC 앞에 계실 때 말씀해 주세요'},
+ {g:'C',p:2,s:'me',o:'me',t:'사내 bot JSON 샘플 5~10개 내보내기',n:'자주 쓰는 bot을 민감한 값을 지우고 내보내 주세요. Excel, DB 동작이 있는 bot과 Curl 화면을 다루는 bot을 1개씩 포함하면 좋습니다.',x:'변환기 개선이 이 샘플을 기다립니다'},
+ {g:'E',p:2,s:'me',o:'me',t:'사내 LLM API 형식 확인',n:'주소, 모델 이름, 키 발급 방법, OpenAI 호환 형식인지. 지금 코드는 OpenAI 호환을 가정합니다.'},
+ {g:'B',p:2,s:'me',o:'me',t:'Runner 환경 확인',n:'',l:['Bot Agent 버전 (Python Script 2.17.1 설치 조건: 21.118 이상)','Runner VDI에서 사내 GitHub API, 사내 PyPI 미러 접속','Python 3.10 이상 설치와 PATH 등록 가능 여부']},
+ {g:'B',p:2,s:'me',o:'me',t:'Python Script 액션 제한 확인',n:'',l:['Execute function 인자 길이 제한 (JSON 문자열이 길 때)','Credential Vault 값을 인자에 넣을 때 Insecure string 변환이 필요한지']},
+ {g:'C',p:2,s:'me',o:'me',t:'A360 패키지 이름과 버전 확인',n:'Control Room Administration → Packages에서 Python Script, Browser, Recorder, Excel, Database, Email 등의 버전을 적고, 가능하면 jar도 내려받아 주세요.'},
+ {g:'C',p:2,s:'me',o:'me',t:'Control Room API 응답 확인',n:'/v3/activity/list, /v3/activity/execution/{id}, /v2/repository/files/{id}/content, /v1/audit/messages/list 네 가지가 응답하는지.'},
+ {g:'E',p:2,s:'me',o:'me',t:'사내 GitHub Actions 사용 가능 여부',n:'Actions 탭이 있는지, 관리자에게 self-hosted runner를 쓸 수 있는지 문의. 못 쓰면 수동 배포 절차로 갑니다.'},
+ {g:'D',p:2,s:'me',o:'me',t:'셀렉터 저장소 DB 종류 확인',n:'사내 DB가 PostgreSQL이면 바로 쓸 수 있고, MySQL이면 코드 수정이 필요합니다.'},
+ {g:'D',p:2,s:'me',o:'me',t:'Edge IE 모드 팝업과 Curl 화면 확인',n:'',l:['Accessibility Insights로 버튼, 입력칸이 요소로 잡히는지','IE 모드 팝업 주소를 일반 Edge로 열어도 동작하는지']},
+ {g:'E',p:2,s:'me',o:'me',t:'실패 기록 공용 폴더 경로와 권한 정하기',n:'실패한 실행의 스크린샷, 로그가 올라갈 폴더입니다. 업무 화면이 담기므로 과제 담당자와 운영자만 볼 수 있게 해야 합니다.'},
+ {g:'E',p:2,s:'me',o:'me',t:'회사 규정 문서 공유',n:'있으면 배포 전 규정 검수(policy.yaml)에 반영합니다.'},
+ {g:'G',p:2,s:'me',o:'me',t:'공개 GitHub 저장소를 써도 되는지 판단, 만들고 연결',n:'사내에서는 로그인 없이 공개 GitHub에서만 내려받을 수 있습니다. 회사 규정상 공개 저장소가 괜찮은지 정한 뒤, 저장소를 만들어 이 프로젝트에 연결해 주세요.',x:'공용 코드 올리기가 이 결정을 기다립니다'},
+ {g:'G',p:2,s:'me',o:'me',t:'요약 메모를 사외로 가져와도 되는지 확인',n:'사내 코드는 밖으로 못 나가므로, 텍스트 메모(/handoff 결과)만 가져오는 방식입니다. 이 메모 반출이 허용되는지 확인이 필요합니다.'},
+ {g:'A',p:2,s:'me',o:'me',t:'운영 담당, 리뷰 담당, 성공 기준 정하기',n:'스스로 검증에서 나온 빈틈 7, 11, 12번입니다. 저장소 서버와 제안 승인을 맡을 사람, 코드 리뷰어, 파일럿을 판단할 지표 3개(예: 과제 수, 개발 기간, 실패 복구 시간). 초안이 필요하면 말씀해 주세요.'},
+ {g:'B',p:2,s:'me',o:'me',t:'DRM 걸린 엑셀을 읽을 수 있는지 확인',n:'사내 문서보안이 걸린 파일은 Python으로 못 읽을 수 있습니다. 추정이라 사내 확인이 필요합니다.'},
+ // 시작 전
+ {g:'B',p:3,s:'todo',o:'both',t:'실제 Control Room에서 PoC bot 실행',n:'README의 "PoC bot 구성" 순서대로 launcher를 호출하는 bot 1개를 돌려 봅니다. 오류가 나면 메시지를 공유해 주시면 Claude가 고칩니다.',x:'Runner 환경 확인 뒤'},
+ {g:'C',p:3,s:'todo',o:'cl',t:'사내 bot으로 변환기 개선',n:'지금 변환률 92~100%는 공개 샘플 기준입니다. 사내에 많을 Excel, DB, Email, Browser, Recorder 동작의 변환 규칙을 추가합니다.',x:'사내 bot 샘플이 오면 시작'},
+ {g:'D',p:3,s:'todo',o:'both',t:'사내 화면에서 자동 복구 시험',n:'사내 시스템 화면에서 셀렉터가 바뀌었을 때 다시 찾는지 봅니다. iframe 안은 아직 못 보므로(빈틈 8번) 필요하면 함께 보완합니다.',x:'PoC bot 실행 뒤'},
+ {g:'D',p:3,s:'todo',o:'both',t:'Windows 데스크톱 프로그램 조작 시험',n:'pywinauto 로직은 테스트로만 확인했고, 실제 Windows 화면 조작은 아직입니다.',x:'Runner 환경 확인 뒤'},
+ {g:'D',p:3,s:'todo',o:'both',t:'셀렉터 저장소 사내 서버에 설치',n:'DB 연결, HTTPS 프록시 뒤에 두기, 조회용·승인용 토큰 발급.',x:'DB 종류와 운영 담당이 정해진 뒤'},
+ {g:'B',p:3,s:'todo',o:'cl',t:'크리덴셜 전달 방식 보완',n:'지금은 크리덴셜이 JSON 문자열로 넘어가고 잠깐 디스크에 쓰입니다(빈틈 6번). 보안 감사에 대비해 바꿉니다.',x:'Python Script 액션 제한 확인 뒤'},
+ {g:'C',p:3,s:'todo',o:'cl',t:'bot 조사 도구와 동등성 검증 도구',n:'4천여 개 bot 중 실제로 도는 것을 골라내고, 기존 bot과 변환한 Python의 결과가 같은지 비교하는 도구입니다(빈틈 1, 10번).',x:'Control Room API 확인 뒤'},
+ {g:'F',p:4,s:'todo',o:'cl',t:'시연 기반 스크립트 생성 툴',n:'신규 과제가 들어오는 입구. 현업이 화면을 직접 보여 주면 Python 스크립트가 만들어지게 합니다. 현업의 Git 학습 부담(빈틈 13번)을 줄이는 핵심입니다.'},
+ {g:'B',p:4,s:'todo',o:'cl',t:'PyRunner 커스텀 패키지 (본 운영용)',n:'PoC는 공식 Python Script 액션으로 하고, 본 운영은 사내 전용 A360 패키지로 갑니다. 약 4~6주 추정.',x:'PoC 결과를 본 뒤 결정'},
+ {g:'G',p:2,s:'todo',o:'cl',t:'공용 코드와 문서를 공개 저장소에 올리기',n:'회사를 알 수 있는 내용이 없는지 확인한 뒤 버전 단위로 파일을 올립니다. 사내에서는 이 저장소에서 내려받습니다.',x:'저장소가 만들어지고 연결된 뒤'},
+ {g:'C',p:4,s:'todo',o:'both',t:'파일럿: 실행 이력 있는 bot 10개 전환',n:'변환, 동등성 검증, 운영 전환까지 해 보고 정해 둔 지표 3개로 확산 여부를 판단합니다. 스스로 검증에서 권고한 범위입니다.',x:'PoC와 변환기 개선 뒤'},
+ // 완료
+ {g:'G',p:2,s:'done',o:'cl',t:'사내 Claude Code 메모 체계',n:'CLAUDE.md, 민감 정보 자동 검사가 붙은 /handoff 명령, 작성 안내(GUIDE.md)와 예시(EXAMPLE.md), Git에 올라가지 않는 inhouse/ 폴더, 버전 파일(0.1.0). 사내 Claude Code는 Bedrock으로 돌아 이 프로젝트를 볼 수 없어서, 코드는 버전으로 들여가고 메모만 가져오는 방식으로 정했습니다.',w:'12/6'},
+ {g:'E',p:1,s:'done',o:'cl',t:'단계별 "기대한 화면인가" 확인 + 마지막 성공 실행과 비교',n:'page.expect(...) 확인이 잘못된 단계 바로 뒤에서 실행을 멈춥니다. 변환기가 이 확인을 자동으로 넣고, 규정 검수는 확인이 없는 단계를 경고합니다. 실패 진단은 마지막 성공 실행과 비교해 처음 어긋난 단계를 짚어 줍니다. 실행 중 LLM 없음. 전체 테스트 통과, 구성도 페이지 흐름 F에 반영.',w:'12/6'},
+ {g:'A',p:1,s:'done',o:'cl',t:'기획서 작성',n:'문제 정의, 확정 사항 5가지, 실행 방식 비교, 로드맵, 다음 주 사내 확인 목록.',w:'12/5'},
+ {g:'A',p:1,s:'done',o:'cl',t:'오픈소스 조사',n:'A360-MCP, UniversalWebAutomation, LocalAI, typesafe, a360-mcp를 직접 확인하고 활용 방안을 정리.',w:'12/5'},
+ {g:'B',p:1,s:'done',o:'cl',t:'a360kit 공통 라이브러리',n:'실행 규약, 로그, 실패 기록, 사내 LLM, 셀렉터 조회, Edge 브라우저, 자동 복구, 데스크톱, 실패 진단. 테스트 통과.',w:'12/5'},
+ {g:'B',p:1,s:'done',o:'cl',t:'launcher (Python 실행기 PoC)',n:'승인된 버전만 받아 실행, 실패 기록을 공용 폴더에 올림. 가짜 GitHub 서버로 전체 흐름 확인.',w:'12/5'},
+ {g:'C',p:1,s:'done',o:'cl',t:'변환기 (A360 bot JSON → Python)',n:'공개 샘플 4개 변환, 변환 결과를 모의 쇼핑몰에서 끝까지 실행.',w:'12/5'},
+ {g:'D',p:1,s:'done',o:'cl',t:'셀렉터 저장소 서버',n:'조회 API와 승인 화면. SQLite, PostgreSQL 16 양쪽에서 테스트 통과.',w:'12/5'},
+ {g:'E',p:1,s:'done',o:'cl',t:'과제 템플릿과 배포 전 규정 검수',n:'새 과제 저장소 틀, policy.yaml 규정 검사, GitHub Actions 설정.',w:'12/5'},
+ {g:'A',p:1,s:'done',o:'cl',t:'시스템 구성도와 작동 원리 페이지',n:'구성 요소 11개, 흐름 5개, 기술 사전 70여 개, 확인 현황표, 예상 질문 18개.',w:'12/6'},
+ {g:'A',p:1,s:'done',o:'cl',t:'스스로 검증 (빈틈 13개)',n:'실현 가능성과 부족한 부분을 정리. 발표는 "bot 10개 파일럿, 지표 3개"처럼 범위를 좁히길 권함.',w:'12/6'},
+ {g:'B',p:1,s:'done',o:'cl',t:'빈틈 2~5번 코드 보완',n:'실패 기록 공용 폴더 업로드, 변환기와 셀렉터 저장소 키 맞춤, 최신 승인 버전 자동 실행(latest), a360kit 배포 절차와 Edge 기본 설정. 전체 테스트 통과.',w:'12/6'},
+ {g:'A',p:1,s:'done',o:'cl',t:'아이디어 노트 정리',n:'확장 아이디어를 확정 일과 따로 모아 둠.',w:'12/6'}
+];
+const GROUPS=[
+ {k:'A',t:'기획과 운영 체계',d:'방향, 결정, 담당자'},
+ {k:'B',t:'실행 기반',d:'a360kit, launcher, Runner'},
+ {k:'C',t:'기존 bot 변환',d:'bot JSON → Python'},
+ {k:'D',t:'셀렉터와 자동 복구',d:'저장소, 화면 다시 찾기'},
+ {k:'E',t:'배포 검수와 실패 진단',d:'규정 검사, 실패 기록, LLM 진단'},
+ {k:'F',t:'신규 과제 개발 도구',d:'시연으로 스크립트 만들기'},
+ {k:'G',t:'사내 반입과 반출',d:'코드는 버전으로 들여가고 메모만 가져오기'}
+];
+const PHASES=[
+ {p:1,t:'1. 설계와 기반 개발',d:'사내 접속 없이 만들 수 있는 것'},
+ {p:2,t:'2. 사내 확인',d:'지금 단계. 12월 7일 주'},
+ {p:3,t:'3. PoC와 사내 시험',d:'실제 Control Room에서'},
+ {p:4,t:'4. 파일럿과 본 운영 준비',d:'PoC 결과를 보고 결정'}
+];
+const LOG=[
+ {d:'12/6 11:51',t:'"사내 반입과 반출" 서브프로젝트를 추가했습니다. 메모 체계 완료, 공개 저장소 결정과 메모 반출 확인이 내 차례로 들어왔습니다.'},
+ {d:'12/6 11:40',t:'서브프로젝트 6개로 나눠 단계 순서대로 보는 "순서 보기"를 추가했습니다. 파일럿 항목을 새로 넣었습니다.'},
+ {d:'12/6 11:30',t:'"단계별 화면 확인 + 마지막 성공 실행 비교"를 완료로 옮겼습니다.'},
+ {d:'12/6 11:25',t:'현황판을 만들었습니다. 지금까지의 일 35개를 정리했습니다.'}
+];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const WHO={me:'나',cl:'Claude',both:'함께'};
+let f='all';
+const show=i=>f==='all'||i.o===f||i.o==='both';
+function head(){
+ const n=k=>ITEMS.filter(i=>i.s===k).length, T=ITEMS.length;
+ const order=['done','doing','me','todo'];
+ document.getElementById('bar').innerHTML=order.map(k=>{const L=LANES.find(l=>l.k===k);return `<span style="width:${n(k)/T*100}%;background:${L.c}"></span>`}).join('');
+ document.getElementById('legend').innerHTML=order.map(k=>{const L=LANES.find(l=>l.k===k);return `<span><i class="dot" style="background:${L.c}"></i><b>${n(k)}</b>${L.t}</span>`}).join('');
+ const mine=ITEMS.filter(i=>i.s==='me').length;
+ document.getElementById('next').innerHTML=`<strong>지금 할 일:</strong> 사내 확인 ${mine}건이 남아 있습니다. 그중 <strong>사내 bot 샘플</strong>과 <strong>Runner 환경 확인</strong>이 다음 개발을 가장 많이 막고 있어요.`;
+}
+function card(i){
+ return `<article class="card"><div class="meta"><span class="who ${i.o==='me'?'me':i.o==='cl'?'cl':'both'}">${WHO[i.o]}</span>${i.w?`<span class="when">${esc(i.w)}</span>`:''}</div><h3>${esc(i.t)}</h3>${i.n?`<p>${esc(i.n)}</p>`:''}${i.l?`<ul>${i.l.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}${i.x?`<span class="wait">${esc(i.x)}</span>`:''}</article>`;
+}
+function board(){
+ document.getElementById('board').innerHTML=LANES.map(L=>{
+  const its=ITEMS.filter(i=>i.s===L.k&&show(i));
+  return `<section class="lane ${L.k}" id="lane-${L.k}"><h2><i class="dot" style="background:${L.c}"></i>${L.t} <em>${its.length}</em></h2><p>${L.d}</p>${its.length?its.map(card).join(''):'<div class="empty">해당하는 일이 없습니다</div>'}</section>`;
+ }).join('');
+}
+const COL={};LANES.forEach(L=>COL[L.k]=L);
+const SO={done:0,doing:1,me:2,todo:3};
+function order(){
+ let h='<div class="ph gl"><b>서브프로젝트</b></div>'+PHASES.map(P=>`<div class="ph${P.p===2?' now':''}"><b>${P.t}</b><small>${P.d}</small></div>`).join('');
+ for(const G of GROUPS){
+  h+=`<div class="gl"><b>${G.t}</b><small>${G.d}</small></div>`;
+  for(const P of PHASES){
+   const its=ITEMS.filter(i=>i.g===G.k&&i.p===P.p&&show(i)).sort((a,b)=>SO[a.s]-SO[b.s]);
+   h+=`<div>${its.map(i=>`<details class="step ${i.s}"><summary><i class="dot" style="background:${COL[i.s].c}" title="${COL[i.s].t}"></i><span>${esc(i.t)}</span><span class="who ${i.o==='me'?'me':i.o==='cl'?'cl':'both'}">${WHO[i.o]}</span></summary><p>${esc(COL[i.s].t)}${i.w?' · '+esc(i.w):''}${i.n?'. '+esc(i.n):''}${i.l?' '+i.l.map(esc).join(', '):''}${i.x?' ('+esc(i.x)+')':''}</p></details>`).join('')}</div>`;
+  }
+ }
+ document.getElementById('grid').innerHTML=h;
+ document.getElementById('key').innerHTML=LANES.map(L=>`<span><i class="dot" style="background:${L.c}"></i>${L.t}</span>`).join('');
+}
+function route(){
+ const v=location.hash==='#order'?'order':'kanban';
+ document.getElementById('board').hidden=v!=='kanban';
+ document.getElementById('order').hidden=v!=='order';
+ document.getElementById('v-kanban').setAttribute('aria-current',v==='kanban'?'page':'false');
+ document.getElementById('v-order').setAttribute('aria-current',v==='order'?'page':'false');
+}
+addEventListener('hashchange',route);
+document.getElementById('log').innerHTML=LOG.map(e=>`<li><time>${esc(e.d)}</time><span>${esc(e.t)}</span></li>`).join('');
+document.querySelectorAll('.chip').forEach(b=>b.addEventListener('click',()=>{
+ f=b.dataset.f;document.querySelectorAll('.chip').forEach(x=>x.setAttribute('aria-pressed',x===b));board();order();
+ try{localStorage.setItem('sbf',f)}catch(e){}
+}));
+try{const s=localStorage.getItem('sbf');if(s){f=s;document.querySelectorAll('.chip').forEach(x=>x.setAttribute('aria-pressed',x.dataset.f===f))}}catch(e){}
+head();board();order();route();
+}
+</script>
+</body></html>

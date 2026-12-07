@@ -1,0 +1,10 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Swag Labs</title></head><body>
+<a class="shopping_cart_link" href="cart.html"></a><span class="title">Products</span>
+<select class="product_sort_container"><option value="az">Name (A to Z)</option><option value="za">Name (Z to A)</option>
+<option value="lohi">Price (low to high)</option><option value="hilo">Price (high to low)</option></select>
+<div class="inventory_list"></div><script src="shop.js"></script>
+<script>
+// 실제 사이트처럼 목록이 조금 늦게 그려진다 (대기 로직 검증)
+setTimeout(function () { renderInventory('az'); badge(); }, 300);
+document.querySelector('.product_sort_container').addEventListener('change', function (e) { renderInventory(e.target.value); });
+</script></body></html>

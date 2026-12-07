@@ -1,0 +1,6 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Swag Labs</title></head><body>
+<span class="title">Checkout: Overview</span><div class="summary_total_label"></div><button id="finish">Finish</button>
+<script src="shop.js"></script><script>
+document.querySelector('.summary_total_label').textContent = 'Total: $' + total();
+document.getElementById('finish').addEventListener('click', function () { location.href = 'checkout-complete.html'; });
+</script></body></html>

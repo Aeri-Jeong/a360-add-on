@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "a360convert"
+version = "0.1.0"
+description = "A360 taskbot JSON -> a360kit Python 변환기 (시제품)"
+requires-python = ">=3.10"
+
+[project.scripts]
+a360convert = "a360convert.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

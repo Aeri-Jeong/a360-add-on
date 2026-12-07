@@ -1,0 +1,11 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Swag Labs</title></head><body>
+<form onsubmit="return false">
+<input id="user-name" placeholder="Username"><input id="password" type="password" placeholder="Password">
+<input id="login-button" type="submit" value="Login"><h3 data-test="error" style="display:none"></h3></form>
+<script>
+document.getElementById('login-button').addEventListener('click', function () {
+  var u = document.getElementById('user-name').value, p = document.getElementById('password').value;
+  if (u === 'standard_user' && p === 'secret_sauce') { sessionStorage.setItem('cart', '[]'); location.href = 'inventory.html'; }
+  else { var e = document.querySelector('[data-test=error]'); e.style.display = 'block'; e.textContent = 'Epic sadface: Username and password do not match'; }
+});
+</script></body></html>

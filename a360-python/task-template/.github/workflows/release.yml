@@ -1,0 +1,27 @@
+# main에 머지되면 검수를 다시 돌리고, 통과하면 VERSION 기준으로 release/x.y.z 태그와 Release를 만든다.
+# 저장소 설정에서 release/* 태그는 이 워크플로(봇 계정)만 만들 수 있게 태그 보호 규칙을 건다.
+# Runner의 launcher는 release/* 태그 + 정식 Release가 있는 버전만 실행한다.
+name: release
+on:
+  push:
+    branches: [main]
+jobs:
+  regulation:
+    uses: ./.github/workflows/regulation-check.yml
+  release:
+    needs: regulation
+    runs-on: [self-hosted]
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - name: 태그와 Release 생성
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER=$(cat VERSION)
+          TAG="release/${VER}"
+          if git ls-remote --tags origin "refs/tags/${TAG}" | grep -q .; then
+            echo "${TAG}가 이미 있습니다. VERSION을 올려야 새 릴리스가 만들어집니다."; exit 0
+          fi
+          gh release create "${TAG}" --target "${GITHUB_SHA}" --title "${TAG}" \
+            --notes "규정 검수 통과 커밋 ${GITHUB_SHA}"

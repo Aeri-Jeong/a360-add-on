@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Swag Labs</title></head><body>
+<span class="title">Checkout: Your Information</span>
+<input id="first-name"><input id="last-name"><input id="postal-code"><input id="continue" type="button" value="Continue">
+<script>
+document.getElementById('continue').addEventListener('click', function () {
+  if (['first-name', 'last-name', 'postal-code'].every(function (i) { return document.getElementById(i).value; })) location.href = 'checkout-step-two.html';
+});
+</script></body></html>
