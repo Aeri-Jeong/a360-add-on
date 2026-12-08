@@ -1,0 +1,79 @@
+// A360 자체 Python 실행 패키지 (PyRunner)
+// 빌드: JDK 11 + Gradle 6.9.x 에서  gradle shadowJar  ->  build/libs/PyRunner-<버전>.jar
+buildscript {
+    repositories {
+        mavenCentral()
+        flatDir { dirs 'libs' }
+    }
+    dependencies {
+        classpath name: 'command-plugin', version: '1.0.0-SNAPSHOT'   // A360 Package SDK 코드 생성 플러그인 (libs/)
+    }
+}
+
+plugins {
+    id 'java'
+    id 'com.github.johnrengelman.shadow' version '6.1.0'
+}
+
+apply plugin: 'com.automationanywhere.command-codegen'
+
+group = 'com.a360addon'
+version = '0.1.0'
+sourceCompatibility = JavaVersion.VERSION_11
+targetCompatibility = JavaVersion.VERSION_11
+compileJava.options.encoding = 'UTF-8'
+compileTestJava.options.encoding = 'UTF-8'
+
+repositories {
+    mavenCentral()
+    flatDir { dirs 'libs' }
+}
+
+configurations { apt }
+
+compileJava {
+    options.annotationProcessorPath = configurations.apt
+    dependsOn processResources
+}
+
+packageJson {
+    artifactName = project.name
+    group = 'com.a360addon'
+    author = 'a360-add-on'
+}
+
+jar.dependsOn commandCodeGen
+shadowJar.dependsOn jar   // package.json(액션 목록)이 jar에 들어가도록
+
+shadowJar {
+    archiveBaseName = project.name
+    archiveClassifier = ''
+    relocate 'com.google.gson', 'com.a360addon.pyrunner.shaded.gson'
+    exclude 'META-INF/MANIFEST.MF'
+    exclude 'META-INF/*.SF'
+    exclude 'META-INF/*.DSA'
+    exclude 'META-INF/*.RSA'
+}
+
+dependencies {
+    compileOnly name: 'command-annotations', version: '1.0.0-SNAPSHOT'
+    compileOnly name: 'bot-runtime', version: '1.4.0-SNAPSHOT-default'
+    compileOnly name: 'bot-api', version: '1.0-SNAPSHOT'
+    compileOnly name: 'common-security', version: '1.0.0-default'
+    implementation name: 'i18n-api', version: '1.0.0-SNAPSHOT'
+    apt name: 'command-processor', version: '1.0.0-SNAPSHOT'
+    compileOnly 'org.apache.logging.log4j:log4j-core:2.17.1'   // Bot Agent가 제공 (jar에 넣지 않음)
+    implementation 'com.google.code.gson:gson:2.10.1'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testImplementation name: 'bot-runtime', version: '1.4.0-SNAPSHOT-default'
+    testImplementation name: 'bot-api', version: '1.0-SNAPSHOT'
+    testImplementation name: 'common-security', version: '1.0.0-default'
+    testImplementation 'org.apache.logging.log4j:log4j-core:2.17.1'
+    testImplementation name: 'command-annotations', version: '1.0.0-SNAPSHOT'
+}
+
+test {
+    useJUnitPlatform()
+    testLogging { events 'passed', 'failed'; exceptionFormat 'full' }
+}

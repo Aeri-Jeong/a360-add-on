@@ -1,6 +1,9 @@
-"""PyRunner 0단계(PoC) 런처. A360 공식 Python Script 액션에서 호출한다.
+"""PyRunner 런처. A360 bot에서 Python 과제를 실행한다.
 
-A360 bot 구성 (4줄):
+권장: 자체 A360 패키지 PyRunner의 "Python 과제 실행 (launcher)" 액션 1줄 (a360-package/ 참고).
+  패키지가 `python launcher.py --stdin`으로 부르고, 입력은 표준 입력 JSON, 결과는 A360PY_OUT 파일.
+
+예전 방식, 공식 Python Script 패키지로 부를 때 bot 구성 (4줄):
     1. Python Script: Open      -> 이 파일(launcher.py), 세션 "py"
     2. Python Script: Execute function -> 함수 run, 인자 = 아래 JSON 문자열, 결과 -> 문자열 변수 sOut
     3. JSON 패키지 등으로 sOut 파싱 -> status가 "success"가 아니면 Throw
@@ -304,5 +307,26 @@ def run(arg):
     return json.dumps(res, ensure_ascii=False, default=str)
 
 
-if __name__ == "__main__":  # 로컬 테스트: python launcher.py '{"repo": ..., "tag": ..., "entry": ...}'
-    print(run(sys.argv[1] if len(sys.argv) > 1 else "{}"))
+def main(argv: list[str]) -> int:
+    """명령줄 진입점.
+
+    - 자체 A360 패키지(PyRunner)에서 부를 때: python launcher.py --stdin
+      인자 JSON을 표준 입력으로 받고(길이 제한 없음, 비밀번호가 프로세스 목록에 안 보임),
+      결과 JSON은 환경 변수 A360PY_OUT 파일에 쓴다. 이 변수가 없으면 화면에 출력한다.
+    - 로컬 테스트: python launcher.py '{"repo": ..., "tag": ..., "entry": ...}'
+    """
+    if argv[:1] == ["--stdin"]:
+        arg = sys.stdin.buffer.read().decode("utf-8-sig")
+    else:
+        arg = argv[0] if argv else "{}"
+    text = run(arg)
+    out = os.environ.get("A360PY_OUT")
+    if out:
+        Path(out).write_text(text, encoding="utf-8")
+    else:
+        print(text)
+    return 0 if json.loads(text).get("status") == "success" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

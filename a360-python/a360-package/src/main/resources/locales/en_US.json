@@ -1,0 +1,43 @@
+{
+  "label": "PyRunner",
+  "description": "Python 실행 (자체 패키지). 입력은 사전·자격 증명, 결과는 사전으로 받습니다.",
+
+  "common.python.label": "Python 실행 파일",
+  "common.python.description": "PATH에 있으면 python, 아니면 전체 경로 (예: C:\\Python311\\python.exe)",
+  "common.inputs.label": "입력 (사전)",
+  "common.inputs.description": "Python에 넘길 값. 문자열·숫자·참거짓·목록·사전을 그대로 넘깁니다",
+  "common.system.label": "자격 증명 이름",
+  "common.system.description": "Python에서 secrets[\"이 이름\"]으로 꺼냅니다. 비우면 자격 증명을 넘기지 않습니다",
+  "common.user.label": "사용자 이름 (자격 증명)",
+  "common.password.label": "비밀번호 (자격 증명)",
+  "common.timeout.label": "제한 시간 (초)",
+  "common.fail.label": "실패하면 bot을 오류로 멈춤",
+  "common.fail.description": "끄면 결과 사전의 status 값으로 직접 판단합니다",
+
+  "echoTest.label": "입력 확인 (Python 없이)",
+  "echoTest.description": "받은 입력을 그대로 돌려줍니다. 패키지 설치와 입력/출력 확인용",
+  "echoTest.node_label": "입력 {{inputs}} 돌려주기",
+  "echoTest.return_label": "결과 사전 (String)",
+  "echoTest.inputs.label": "입력 (사전)",
+  "echoTest.text.label": "긴 글 (선택)",
+  "echoTest.secret.label": "비밀값 (선택, 글자 수만 돌려줌)",
+
+  "runScript.label": "Python 파일 실행",
+  "runScript.description": "아무 .py 파일을 실행합니다. 입력은 표준 입력 JSON, 결과는 A360PY_OUT 파일",
+  "runScript.node_label": "{{script}} 실행",
+  "runScript.return_label": "결과 사전 (String)",
+  "runScript.script.label": ".py 파일 경로",
+  "runScript.script.description": "Bot Agent PC 기준 경로",
+
+  "runTask.label": "Python 과제 실행 (launcher)",
+  "runTask.description": "승인된 Python 과제를 launcher.py로 내려받아 실행합니다",
+  "runTask.node_label": "{{repo}} ({{tag}}) 실행",
+  "runTask.return_label": "결과 사전 (String)",
+  "runTask.launcher.label": "launcher.py 경로",
+  "runTask.launcher.description": "Bot Agent PC 기준 경로",
+  "runTask.repo.label": "과제 저장소",
+  "runTask.repo.description": "예: rpa-tasks/invoice-download",
+  "runTask.tag.label": "버전 태그",
+  "runTask.tag.description": "latest = 최신 정식 Release, 또는 release/1.2.0",
+  "runTask.entry.label": "시작 파일"
+}

@@ -3,7 +3,8 @@
 | 폴더 | 내용 | 확인한 것 |
 | --- | --- | --- |
 | `a360kit/` | 모든 과제가 쓰는 공통 라이브러리. 실행 규약, step, 로그, 실패 기록, 사내 LLM, 셀렉터 조회(파일/API), 브라우저(Playwright, Edge 지원), 셀렉터 자동 복구, 데스크톱(pywinauto), 실패 진단 | 테스트 24개 통과, Windows 전용 1개 건너뜀 (실제 브라우저 포함). 데스크톱은 로직만 확인, 실제 Windows 조작은 미확인 |
-| `launcher/` | PyRunner PoC. 공식 Python Script 액션에서 호출. 승인 태그 소스 받기(`latest`면 최신 정식 Release), venv, 하위 프로세스 실행, 타임아웃, 실행 기록 공용 폴더 업로드, Edge 기본 설정 | 테스트 7개 통과. 가짜 GitHub 서버로 최신 Release 선택, a360kit wheel 설치, 실패 기록 업로드까지 한 번에 확인 |
+| `a360-package/` | 자체 A360 패키지 PyRunner (`dist/PyRunner-0.1.0.jar`). 기본 Python Script 대신 bot 1줄로 launcher나 .py 실행. 입력은 사전·자격 증명, 결과는 사전 | 테스트 7개 통과 (실제 Python 프로세스, 한글, 20만 자 입력, 자격 증명, 시간 초과, 실제 launcher). Control Room 업로드는 미확인 |
+| `launcher/` | PyRunner 런처. 자체 패키지에서 `--stdin`으로 호출 (공식 Python Script 액션 방식도 유지). 승인 태그 소스 받기(`latest`면 최신 정식 Release), venv, 하위 프로세스 실행, 타임아웃, 실행 기록 공용 폴더 업로드, Edge 기본 설정 | 테스트 8개 통과. 가짜 GitHub 서버로 최신 Release 선택, a360kit wheel 설치, 실패 기록 업로드까지 한 번에 확인 |
 | `task-template/` | 새 과제 저장소 템플릿 + 배포 전 규정 검수 (policy.yaml, check.py, GitHub Actions) | 테스트 4개 통과 |
 | `converter/` | A360 taskbot JSON -> Python 변환기 (`python -m a360convert bot.json -o out/ --system ERP`). Recorder 셀렉터는 저장소 키와 자동 복구 지문 형식으로 바로 저장. 사내 패키지 jar와 변환기 지원 범위 비교 도구(`python -m a360convert.packages`, 절차는 `handoff/PACKAGES_TASK.md`) | 테스트 20개 통과, 2개는 이 환경에 Playwright·a360kit이 없어 건너뜀. 패키지 도구는 가짜 jar로만 확인. 공개 샘플 4개 변환, 변환 결과를 모의 쇼핑몰에서 끝까지 실행, Recorder 캡처(웹·데스크톱) 키·지문 변환 |
 | `selector-store/` | 셀렉터 저장소. DB 스키마(PostgreSQL, 시험용 SQLite) + 조회 API 서버 + 승인 화면 | 테스트 6개가 SQLite, PostgreSQL 16 양쪽에서 통과. 승인 화면 브라우저 확인 |
@@ -19,7 +20,7 @@
 1. **변환**: `python -m a360convert bot.json -o 과제폴더/ --system ERP` -> `main.py`, `selectors.json`, `conversion_report.json`. Recorder 셀렉터는 `ERP.login.user_id` 같은 저장소 키로 저장되고, 코드에는 그 키를 쓴 제안 코드가 주석으로 남는다
 2. **셀렉터 등록**: `python -m selector_api.import_selectors 과제폴더/selectors.json --api http://저장소주소` -> 승인 화면(`/admin`)에서 승인
 3. **검수와 배포**: 과제 저장소에 PR -> 규정 검사 통과 -> `release/x.y.z` 태그
-4. **실행**: A360 bot -> Python Script 액션 -> `launcher.py` -> 승인 태그 소스만 받아 실행 -> 결과 JSON. bot 인자의 `tag`를 `latest`로 두면 배포할 때마다 bot을 고치지 않아도 최신 정식 Release가 돈다
+4. **실행**: A360 bot -> PyRunner "Python 과제 실행" 액션 1줄 -> `launcher.py` -> 승인 태그 소스만 받아 실행 -> 결과 JSON. bot 인자의 `tag`를 `latest`로 두면 배포할 때마다 bot을 고치지 않아도 최신 정식 Release가 돈다
 5. **화면이 바뀌었을 때**: a360kit이 2순위 후보, 그다음 지문으로 다시 찾음 -> 저장소에 제안이 쌓임 -> 사람이 승인하면 모든 과제에 반영
 5-1. **엉뚱한 화면으로 들어갔을 때**: 클릭·선택 뒤 `page.expect(url=..., title=..., text=..., visible=..., value=(키, 값))`로 기대한 화면인지 확인하면 잘못 고른 단계에서 바로 `ScreenMismatchError`로 멈춘다. 확인을 넣지 않았어도 각 단계가 끝난 순간의 주소와 제목이 기록되고, launcher가 마지막 성공 실행의 기록을 실패 폴더에 `baseline.json`으로 넣어 두어 진단이 "처음 어긋난 단계"를 짚는다. 둘 다 실행 중 LLM을 쓰지 않는다
 6. **실패했을 때**: launcher가 실행 기록을 공용 폴더(`artifact_share`)에 올린다. `python -m a360kit.diagnose --run-dir 공용폴더\저장소\실행번호 --source 과제소스` -> 원인, `fix.patch`, 셀렉터 수정안. 아무것도 자동으로 고치지 않으며 수정은 다시 3번을 거친다
@@ -82,7 +83,7 @@ python -m selector_api --host 0.0.0.0 --port 8700
 1. Runner VDI에 Python 3.10 이상 설치, PATH 등록
 2. `launcher/launcher.py`와 `launcher.config.json`(example 참고)을 Runner 공용 경로에 배치
 3. 사내 GitHub 토큰을 Runner 환경 변수 `A360PY_GITHUB_TOKEN`에 등록 (또는 Credential Vault -> 인자 `github_token`)
-4. bot: Python Script Open(launcher.py, 세션 py) -> Execute function(run, 인자 JSON 문자열) -> 결과 문자열 파싱 -> status 확인 -> Close
+4. bot: PyRunner 패키지(`a360-package/`)의 "Python 과제 실행 (launcher)" 1줄. 결과는 사전으로 받는다 (예전 방식: Python Script Open -> Execute function(run, 인자 JSON 문자열) -> 결과 파싱 -> Close)
 5. 과제 저장소에서 `release/0.1.0` 태그를 만든 뒤 인자의 `tag`로 지정
 6. a360kit wheel을 사내 미러 또는 `find_links` 폴더에 올리고(아래 'a360kit 배포'), 실행 기록용 공용 폴더를 만들어 `artifact_share`에 지정
 

@@ -116,3 +116,25 @@ def test_baseline_saved_on_success_and_attached_on_failure(tmp_path):
     L.keep_baseline(cfg, {"status": "error", "repo": "org/task", "run_id": "bad", "run_dir": str(bad_dir)})
     saved = json.loads((bad_dir / "baseline.json").read_text(encoding="utf-8"))
     assert saved["run_id"] == "ok" and saved["tag"] == "release/1.0.0" and saved["steps"] == steps
+
+
+def test_stdin_mode_writes_result_file(tmp_path):
+    """자체 A360 패키지 방식: 입력은 표준 입력, 결과는 A360PY_OUT 파일 (한글·긴 입력 그대로)."""
+    import subprocess
+    import sys
+    out = tmp_path / "out.json"
+    env = {**os.environ, "A360PY_OUT": str(out), "A360PY_HOME": str(tmp_path / "home"),
+           "A360PY_GITHUB_API": "http://127.0.0.1:9"}
+    arg = {"repo": "org/없는과제", "tag": "latest", "entry": "main.py", "inputs": {"메모": "가" * 100000}}
+    p = subprocess.run([sys.executable, "-X", "utf8", str(Path(L.__file__)), "--stdin"],
+                       input=json.dumps(arg, ensure_ascii=False).encode("utf-8"), env=env, capture_output=True,
+                       timeout=120)
+    assert p.returncode == 1
+    res = json.loads(out.read_text(encoding="utf-8"))
+    assert res["status"] == "error" and res["summary"].startswith("error")
+    assert p.stdout.strip() == b""  # 결과는 파일로만
+
+    bad = subprocess.run([sys.executable, str(Path(L.__file__)), "--stdin"], input=b"not json",
+                         env=env, capture_output=True, timeout=60)
+    assert bad.returncode == 1
+    assert "JSON" in json.loads(out.read_text(encoding="utf-8"))["error"]["message"]
