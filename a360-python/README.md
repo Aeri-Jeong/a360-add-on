@@ -5,7 +5,7 @@
 | `a360kit/` | 모든 과제가 쓰는 공통 라이브러리. 실행 규약, step, 로그, 실패 기록, 사내 LLM, 셀렉터 조회(파일/API), 브라우저(Playwright, Edge 지원), 셀렉터 자동 복구, 데스크톱(pywinauto), 실패 진단 | 테스트 24개 통과, Windows 전용 1개 건너뜀 (실제 브라우저 포함). 데스크톱은 로직만 확인, 실제 Windows 조작은 미확인 |
 | `launcher/` | PyRunner PoC. 공식 Python Script 액션에서 호출. 승인 태그 소스 받기(`latest`면 최신 정식 Release), venv, 하위 프로세스 실행, 타임아웃, 실행 기록 공용 폴더 업로드, Edge 기본 설정 | 테스트 7개 통과. 가짜 GitHub 서버로 최신 Release 선택, a360kit wheel 설치, 실패 기록 업로드까지 한 번에 확인 |
 | `task-template/` | 새 과제 저장소 템플릿 + 배포 전 규정 검수 (policy.yaml, check.py, GitHub Actions) | 테스트 4개 통과 |
-| `converter/` | A360 taskbot JSON -> Python 변환기 (`python -m a360convert bot.json -o out/ --system ERP`). Recorder 셀렉터는 저장소 키와 자동 복구 지문 형식으로 바로 저장 | 테스트 20개 통과. 공개 샘플 4개 변환, 변환 결과를 모의 쇼핑몰에서 끝까지 실행, Recorder 캡처(웹·데스크톱) 키·지문 변환 |
+| `converter/` | A360 taskbot JSON -> Python 변환기 (`python -m a360convert bot.json -o out/ --system ERP`). Recorder 셀렉터는 저장소 키와 자동 복구 지문 형식으로 바로 저장. 사내 패키지 jar와 변환기 지원 범위 비교 도구(`python -m a360convert.packages`, 절차는 `handoff/PACKAGES_TASK.md`) | 테스트 20개 통과, 2개는 이 환경에 Playwright·a360kit이 없어 건너뜀. 패키지 도구는 가짜 jar로만 확인. 공개 샘플 4개 변환, 변환 결과를 모의 쇼핑몰에서 끝까지 실행, Recorder 캡처(웹·데스크톱) 키·지문 변환 |
 | `selector-store/` | 셀렉터 저장소. DB 스키마(PostgreSQL, 시험용 SQLite) + 조회 API 서버 + 승인 화면 | 테스트 6개가 SQLite, PostgreSQL 16 양쪽에서 통과. 승인 화면 브라우저 확인 |
 | `samples/bot-json/` | 공개 저장소에서 모은 A360 bot JSON 샘플 6개 | |
 | `handoff/`, `CLAUDE.md`, `.claude/commands/` | 회사 안 Claude Code가 작업일지를 쓰고 `/handoff`로 짧은 전달 메모를 만드는 설정. 사용법은 `handoff/GUIDE.md` | 메모 점검 스크립트(`handoff/check_memo.py`) 수동 확인 |
