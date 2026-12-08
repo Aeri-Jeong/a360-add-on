@@ -1,6 +1,6 @@
 """사내 A360 패키지 정보(목록, 버전, jar)를 변환기와 맞춰 보는 도구.
 
-    python -m a360convert.packages catalog <jar 폴더> -o catalog.json
+    python -m a360convert.packages catalog <jar 폴더> [<jar 폴더> ...] -o catalog.json
     python -m a360convert.packages check --catalog catalog.json --list packages.csv -o 결과폴더
 
 catalog: jar 안의 패키지 설명 JSON(보통 package.json)에서 명령, 조건, 반복자와 각 속성 이름·타입을 뽑는다.
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 PY_SCRIPT_MIN = (2, 17, 1)  # README v.29 점검 목록의 Python Script 기준
+BOT_AGENT = "21.250"        # 사내 Runner의 Bot Agent 버전 (2026-12 확인)
 
 
 # ====================================================================
@@ -46,8 +47,11 @@ def _items(desc: dict, key: str) -> list[dict]:
         if isinstance(c, dict) and c.get("name"):
             attrs: dict[str, str] = {}
             _attr_names(c, attrs)
-            res.append({"name": str(c["name"]), "label": str(c.get("label", "")),
-                        "attributes": dict(sorted(attrs.items()))})
+            item = {"name": str(c["name"]), "label": str(c.get("label", "")),
+                    "attributes": dict(sorted(attrs.items()))}
+            if c.get("minimumBotAgentVersion"):
+                item["min_bot_agent"] = str(c["minimumBotAgentVersion"])
+            res.append(item)
     return res
 
 
@@ -85,8 +89,8 @@ def read_jar(jar: Path) -> dict[str, Any]:
     return entry
 
 
-def build_catalog(jar_dir: Path) -> dict[str, Any]:
-    jars = sorted(p for p in jar_dir.rglob("*.jar"))
+def build_catalog(*jar_dirs: Path) -> dict[str, Any]:
+    jars = sorted({p for d in jar_dirs for p in d.rglob("*.jar")})
     return {"jar_dir_files": len(jars), "packages": [read_jar(j) for j in jars]}
 
 
@@ -181,7 +185,8 @@ def read_list(path: Path) -> list[dict[str, str]]:
     return [r for r in rows if r.get("name")]
 
 
-def compare(catalog: dict[str, Any], rules: list[dict[str, Any]], listed: list[dict[str, str]] | None) -> dict[str, Any]:
+def compare(catalog: dict[str, Any], rules: list[dict[str, Any]], listed: list[dict[str, str]] | None,
+            bot_agent: str = BOT_AGENT) -> dict[str, Any]:
     pkgs = [p for p in catalog.get("packages", []) if "error" not in p]
     by_name: dict[str, list[dict]] = {}
     for p in pkgs:
@@ -220,6 +225,10 @@ def compare(catalog: dict[str, Any], rules: list[dict[str, Any]], listed: list[d
                     drift.append({"kind": r["kind"], "name": item["name"], "missing": " 또는 ".join(g),
                                   "rule": f"{r['file']}:{r['function']}", "available": sorted(item["attributes"])})
         info["attribute_drift"] = drift
+        # 사내 Bot Agent보다 높은 버전이 필요한 명령 (jar의 minimumBotAgentVersion)
+        info["needs_newer_bot_agent"] = sorted(
+            f"{c['name']}({c['min_bot_agent']})" for c in p["commands"]
+            if c.get("min_bot_agent") and _ver(c["min_bot_agent"]) > _ver(bot_agent))
         result["packages"].append(info)
 
     if listed is not None:
@@ -233,6 +242,7 @@ def compare(catalog: dict[str, Any], rules: list[dict[str, Any]], listed: list[d
         result["in_use"] = sorted(r["name"] for r in listed if r.get("in_use", "").lower() in ("y", "yes", "o", "1", "true", "예"))
 
     ps = best.get("python script")
+    result["bot_agent"] = bot_agent
     result["python_script"] = None if not ps else {
         "version": ps["version"], "meets_min": _ver(ps["version"]) >= PY_SCRIPT_MIN,
         "min": ".".join(map(str, PY_SCRIPT_MIN)),
@@ -247,6 +257,8 @@ def summary_md(res: dict[str, Any]) -> str:
     L.append(f"- Python Script: {ps['version']} (기준 {ps['min']} 이상: {'예' if ps['meets_min'] else '아니오'})" if ps
              else "- Python Script: jar 없음")
     L.append(f"- jar 읽기 실패: {len(res['jar_errors'])}개")
+    newer = sum(len(p.get("needs_newer_bot_agent", [])) for p in res["packages"])
+    L.append(f"- Bot Agent {res.get('bot_agent')}보다 높은 버전이 필요한 명령: {newer}개")
     L.append(f"- 변환기가 아는 패키지 중 카탈로그에 없는 것: {', '.join(res['converter_packages_missing_in_catalog']) or '없음'}")
     if "version_mismatch" in res:
         L.append(f"- 목록과 jar 버전 불일치: {len(res['version_mismatch'])}개")
@@ -265,30 +277,33 @@ def summary_md(res: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="a360convert.packages")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    c = sub.add_parser("catalog", help="jar 폴더 -> catalog.json")
-    c.add_argument("jar_dir", type=Path)
+    c = sub.add_parser("catalog", help="jar 폴더(여러 개 가능) -> catalog.json")
+    c.add_argument("jar_dirs", type=Path, nargs="+")
     c.add_argument("-o", "--out", type=Path, default=Path("catalog.json"))
     k = sub.add_parser("check", help="catalog.json과 변환기 비교")
     k.add_argument("--catalog", type=Path, required=True)
     k.add_argument("--list", type=Path, help="Control Room 패키지 목록 CSV (name,version,in_use)")
     k.add_argument("-o", "--out", type=Path, default=Path("package-check"))
+    k.add_argument("--bot-agent", default=BOT_AGENT, help=f"사내 Bot Agent 버전 (기본 {BOT_AGENT})")
     a = ap.parse_args(argv)
 
     if a.cmd == "catalog":
-        if not a.jar_dir.is_dir():
-            print(f"폴더가 없습니다: {a.jar_dir}")
+        missing = [str(d) for d in a.jar_dirs if not d.is_dir()]
+        if missing:
+            print(f"폴더가 없습니다: {', '.join(missing)}")
             return 2
-        cat = build_catalog(a.jar_dir)
+        cat = build_catalog(*a.jar_dirs)
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(json.dumps(cat, ensure_ascii=False, indent=2), encoding="utf-8")
         ok = [p for p in cat["packages"] if "error" not in p]
         print(json.dumps({"jar_files": cat["jar_dir_files"], "read_ok": len(ok),
-                          "read_failed": [p["jar"] for p in cat["packages"] if "error" in p]}, ensure_ascii=False, indent=2))
+                          "read_failed_count": len(cat["packages"]) - len(ok),
+                          "read_failed": [p["jar"] for p in cat["packages"] if "error" in p][:20]}, ensure_ascii=False, indent=2))
         return 0 if ok and len(ok) == cat["jar_dir_files"] else 1
 
     cat = json.loads(a.catalog.read_text(encoding="utf-8"))
     listed = read_list(a.list) if a.list else None
-    res = compare(cat, converter_rules(), listed)
+    res = compare(cat, converter_rules(), listed, a.bot_agent)
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "coverage.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
     (a.out / "summary.md").write_text(summary_md(res), encoding="utf-8")

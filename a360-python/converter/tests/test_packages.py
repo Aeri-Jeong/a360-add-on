@@ -10,8 +10,9 @@ def _jar(path, desc, name="package.json"):
         z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
 
 
-def _cmd(name, *attrs):
-    return {"name": name, "label": name, "attributes": [{"name": a, "type": "TEXT"} for a in attrs]}
+def _cmd(name, *attrs, agent="20.11"):
+    return {"name": name, "label": name, "minimumBotAgentVersion": agent,
+            "attributes": [{"name": a, "type": "TEXT"} for a in attrs]}
 
 
 def _jars(tmp_path):
@@ -19,7 +20,7 @@ def _jars(tmp_path):
     d.mkdir()
     _jar(d / "string.jar", {"name": "String", "packageVersion": "3.5.0-20240101",
                             "commands": [_cmd("assign", "sourceString"), _cmd("split", "source", "delimiter"),
-                                         _cmd("reverse", "sourceString")],
+                                         _cmd("reverse", "sourceString", agent="22.100")],
                             "conditionals": [_cmd("stringVariable", "variable", "value", "operator", "matchCase")]})
     _jar(d / "python.jar", {"name": "Python Script", "packageVersion": "2.18.0-20250101",
                             "commands": [_cmd("open", "file"), _cmd("executeFunction", "functionName", "args")]})
@@ -52,6 +53,7 @@ def test_compare_finds_unsupported_and_attribute_drift(tmp_path):
     assert ("assign", "sourceString") not in drift
     assert res["packages"][0]["name"] == "Excel_MS" and res["packages"][0]["commands_unsupported"] == ["OpenSpreadsheet"]
     assert res["python_script"]["meets_min"] is True
+    assert s["needs_newer_bot_agent"] == ["reverse(22.100)"]
     assert "Universal Web Automation" in res["converter_packages_missing_in_catalog"]
 
 
@@ -70,3 +72,4 @@ def test_list_cross_check_and_cli(tmp_path, capsys):
     summary = (tmp_path / "chk" / "summary.md").read_text(encoding="utf-8")
     assert "| String * | 3.5.0-20240101 | 2/3 | 1/1 | 1 |" in summary
     assert "Python Script: 2.18.0-20250101 (기준 2.17.1 이상: 예)" in summary
+    assert "Bot Agent 21.250보다 높은 버전이 필요한 명령: 1개" in summary

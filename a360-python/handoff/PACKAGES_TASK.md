@@ -1,8 +1,8 @@
 # 작업 지시서: 사내 A360 패키지 정보로 변환기 지원 범위 점검 (사내 LLM용)
 
-- 문서 버전: 1 (2026-12-08) / 필요한 공통 코드 버전: `VERSION` 0.1.1 이상
+- 문서 버전: 2 (2026-12-08, jar를 내려받지 않고 GlobalCache 폴더에서 읽도록 바꿈) / 필요한 공통 코드 버전: `VERSION` 0.1.1 이상
 - 읽는 사람: 회사 안 PC에서 이 저장소 폴더를 열고 일하는 LLM
-- 사람(사용자)이 준비해 주는 것: Control Room 패키지 목록, 패키지 jar 파일
+- 사람(사용자)이 준비해 주는 것: 없어도 시작할 수 있음. 있으면 Control Room 패키지 목록, 다른 PC(Runner)의 GlobalCache 폴더 복사본
 
 ---
 
@@ -49,6 +49,7 @@
 - 도구 `converter/src/a360convert/packages.py`가 이 비교를 기계적으로 한다:
   - `catalog`: jar 안의 패키지 설명 JSON(보통 `package.json`)에서 명령·조건·속성 이름을 뽑아 `catalog.json`으로 저장
   - `check`: 카탈로그와 변환기 규칙을 비교해 `coverage.json`(자세히)과 `summary.md`(숫자 요약)를 만든다
+- jar 구조: A360 패키지 jar는 맨 위에 `package.json`이 있고 그 안에 `name`, `packageVersion`, `commands`(명령마다 `attributes`, `minimumBotAgentVersion`)가 있다. 공개된 A360 SDK 패키지 jar로 바깥에서 확인했다.
 - 알려진 사실: Runner의 Bot Agent 버전은 **21.250**. Python Script 패키지 설치 조건(Bot Agent 21.118 이상)은 충족한다.
 
 ---
@@ -57,8 +58,8 @@
 
 ```
 inhouse/packages/
-  packages.csv        1단계  Control Room 패키지 목록 (name,version,in_use)
-  jars/               2단계  사용자가 넣어 둔 jar 파일 (읽기만 한다)
+  jars/               1단계  다른 PC의 GlobalCache 복사본 (있을 때만, 읽기만 한다)
+  packages.csv        2단계  Control Room 패키지 목록 (있을 때만)
   catalog.json        4단계  jar에서 뽑은 명령·속성 목록
   check/coverage.json 5단계  비교 결과 (자세히)
   check/summary.md    5단계  비교 결과 (숫자 요약)
@@ -103,113 +104,117 @@ inhouse/packages/
 
 ---
 
-## 1단계. 패키지 목록 파일 만들기 (`packages.csv`)
+## 1단계. jar 위치 찾기 (내려받지 않는다)
 
-**입력**: 사용자가 붙여 넣어 주는 Control Room 패키지 목록 (Control Room의 Packages 화면에서 복사한 글, 또는 이미 만든 CSV 파일)
+A360은 bot을 실행한 PC의 **GlobalCache 폴더**에 그 bot이 쓴 패키지 jar를 저장해 둔다. 그래서 jar를 하나씩 내려받지 않고 이 폴더를 그대로 읽는다. 이 폴더에 있는 패키지가 곧 **사내 bot이 실제로 쓰는 패키지**다.
+
+**입력**: 없음
+
+**할 일**
+1. 이 PC에 `C:/ProgramData/AutomationAnywhere/GlobalCache` 폴더가 있는지 본다.
+2. 있으면, 그 폴더 안(하위 폴더 포함)의 `.jar` 파일 개수를 센다. 파일을 열거나 옮기거나 지우지 않는다.
+3. `inhouse/packages/jars/` 폴더가 없으면 만든다. 그 안(하위 폴더 포함)의 `.jar` 파일 개수도 센다. (사용자가 다른 PC, 예를 들어 Runner의 GlobalCache 폴더를 통째로 복사해 넣어 둘 수 있는 곳이다.)
+4. 사용자에게 아래 문장을 그대로 보내고 답을 기다린다:
+   > "이 PC의 GlobalCache에서 jar N개, inhouse/packages/jars에서 jar M개를 찾았습니다. Runner 같은 다른 PC의 C:\ProgramData\AutomationAnywhere\GlobalCache 폴더를 inhouse\packages\jars 아래에 PC별 폴더로 복사해 넣으시면 함께 점검합니다. 더 넣을 것이 없으면 '진행', 넣은 뒤에는 '넣었어'라고 말씀해 주세요."
+5. 답이 "넣었어"면 이 단계를 처음부터 다시 한다. "진행"이면 2단계로 간다.
+
+**기대 결과**: N + M이 1 이상
+
+**결정해 둔 것**: 4·5단계에서 읽을 폴더(이하 **jar 폴더**)는 아래 표로 정한다.
+| N | M | jar 폴더 |
+| --- | --- | --- |
+| 1 이상 | 0 | `C:/ProgramData/AutomationAnywhere/GlobalCache` |
+| 0 | 1 이상 | `inhouse/packages/jars` |
+| 1 이상 | 1 이상 | 둘 다. 4단계를 두 번 실행한다 (4단계 참고) |
+
+**실패하면**
+| 증상 | 할 일 |
+| --- | --- |
+| N과 M이 모두 0 | 멈춤. 사용자에게 요청: "bot을 실행한 적이 있는 PC의 C:\ProgramData\AutomationAnywhere\GlobalCache 폴더를 inhouse\packages\jars 아래에 복사해 주세요." |
+| GlobalCache 폴더를 읽을 권한이 없다는 오류 | 그 폴더는 N=0으로 본다. 사용자에게 "GlobalCache 폴더를 읽을 권한이 없습니다. 폴더를 inhouse\packages\jars 아래에 복사해 주시면 그걸 읽겠습니다."라고 알리고 4번으로 간다 |
+
+---
+
+## 2단계. 패키지 목록 파일 만들기 (`packages.csv`, 있을 때만)
+
+Control Room의 패키지 목록(이름과 버전)이 있으면 jar와 대조할 수 있다. **없어도 된다.** 목록이 549개처럼 길어도 그대로 붙여 넣으면 된다.
 
 **할 일**
 1. 사용자에게 다음 문장을 그대로 보낸다:
-   > "Control Room의 패키지 목록을 붙여 넣어 주세요. 패키지 이름과 버전이 보이면 됩니다. 사내 bot들이 실제로 쓰는 패키지를 알면 이름 옆에 (사용)이라고 적어 주세요. 모르면 그냥 두셔도 됩니다."
-2. 받은 내용을 `inhouse/packages/packages.csv`로 저장한다. 형식은 정확히 아래와 같다.
+   > "Control Room 패키지 목록(이름과 버전)을 붙여 넣어 주시면 jar와 대조합니다. 목록 없이 진행하려면 '목록 없음'이라고 말씀해 주세요."
+2. 답이 "목록 없음"이면 파일을 만들지 않고 3단계로 간다. 5단계에서 `--list` 없는 명령을 쓴다.
+3. 목록을 받으면 `inhouse/packages/packages.csv`로 저장한다. 형식은 정확히 아래와 같다.
    ```
    name,version,in_use
-   Python Script,2.18.0-20250101-000000,Y
+   Python Script,2.18.0-20250101-000000,
    String,3.5.0-20240101-000000,
    ```
    - 첫 줄은 반드시 `name,version,in_use`
    - `name`: 화면에 보이는 패키지 이름을 **글자 그대로** (대소문자, 띄어쓰기 바꾸지 않음)
    - `version`: 화면에 보이는 버전을 **글자 그대로**. 같은 패키지에 버전이 여러 개 보이면 줄을 여러 개 만든다
-   - `in_use`: 사용자가 (사용)이라고 표시한 패키지만 `Y`, 나머지는 비워 둔다
+   - `in_use`: 비워 둔다 (실제로 쓰는 패키지는 GlobalCache로 알 수 있으므로)
    - 이름에 쉼표(`,`)가 있으면 그 이름을 큰따옴표로 감싼다 (`"이름, 부분"`)
    - 파일은 UTF-8로 저장한다
-3. 저장한 파일의 줄 수(첫 줄 제외)와 `in_use`가 `Y`인 줄 수를 센다.
-
-**기대 결과**: 패키지 1개 이상
-
-**확인**: 사용자에게 `1단계 완료: 패키지 N개 (사용 표시 M개)`라고 알리고, **받은 목록에서 이름이나 버전을 읽을 수 없는 줄이 있었으면** 그 줄을 그대로 보여 준다.
-
-**실패하면**
-| 증상 | 할 일 |
-| --- | --- |
-| 어느 글자가 이름이고 어느 글자가 버전인지 구분되지 않는 줄이 있음 | 그 줄을 추측해서 넣지 않는다. 멈춤. 해당 줄들을 보여 주고 "이 줄의 이름과 버전을 알려 주세요"라고 요청 |
-| 목록이 비어 있음 | 멈춤. 다시 붙여 넣어 달라고 요청 |
+4. 사용자에게 `2단계 완료: 패키지 N줄`이라고 알린다. 이름이나 버전을 구분할 수 없는 줄이 있었으면 그 줄을 **넣지 않고** 그대로 보여 준다 (멈추지 않는다).
 
 ---
 
-## 2단계. jar 파일 확인
+## 3단계. (비워 둠)
 
-**입력**: 사용자가 `inhouse/packages/jars/` 폴더에 넣어 둔 jar 파일
-
-**할 일**
-1. `inhouse/packages/jars/` 폴더가 없으면 만들고, 사용자에게 보낸다:
-   > "Control Room에서 내려받은 패키지 jar 파일을 inhouse/packages/jars 폴더에 넣어 주세요. 다 넣으셨으면 '넣었어'라고 말씀해 주세요."
-   그리고 답을 기다린다 (멈춤 보고 형식은 쓰지 않아도 된다).
-2. 폴더 안(하위 폴더 포함)의 `.jar` 파일 개수와 파일 이름 목록을 확인한다.
-
-**기대 결과**: jar 1개 이상
-
-**확인**: `2단계 완료: jar N개`라고 알린다. jar 파일은 **열거나 고치거나 옮기지 않는다** (읽기는 4단계 도구가 한다).
-
-**실패하면**
-| 증상 | 할 일 |
-| --- | --- |
-| jar가 0개 | 멈춤. "jars 폴더에 jar 파일이 없습니다. 넣어 주세요."라고 요청 |
-| `.jar`가 아닌 압축 파일(`.zip` 등)만 있음 | 압축을 풀지 않는다. 멈춤. "jar 파일 그대로 넣어 주세요."라고 요청 |
-
----
-
-## 3단계. 목록과 jar 대조 (사람이 놓친 것 찾기)
-
-**입력**: `packages.csv`, jar 파일 이름 목록
-
-**할 일**: 이 단계는 확인만 한다. 파일을 만들지 않는다. 결과는 7단계 보고서에 쓰기 위해 기억해 둔다(작업일지에 적어도 된다).
-- 실제 대조는 5단계 도구가 정확히 하므로, 여기서는 **`in_use`가 `Y`인 패키지 수**와 **jar 개수**만 비교한다.
-
-**기대 결과 / 확인**
-- jar 개수 ≥ `in_use=Y` 패키지 수 → 4단계로 간다.
-- jar 개수 < `in_use=Y` 패키지 수 → 멈추지 않는다. 사용자에게 한 줄로 알리고 바로 4단계로 간다: "사용 표시한 패키지는 M개인데 jar는 N개입니다. 빠진 jar는 나중에 넣고 '처음부터 다시 해'라고 하시면 다시 점검합니다."
+이 단계는 없다. 4단계로 간다. (이전 판의 단계 번호를 유지하기 위해 남겨 둔 칸이다.)
 
 ---
 
 ## 4단계. jar에서 명령·속성 목록 뽑기 (`catalog.json`)
 
-**입력**: `inhouse/packages/jars/`
+**입력**: 1단계에서 정한 jar 폴더
 
-**할 일**: 명령 실행
+**할 일**: 1단계 표에 따라 아래 셋 중 **하나**만 실행한다.
+- jar 폴더가 GlobalCache 하나:
+```
+python converter/src/a360convert/packages.py catalog C:/ProgramData/AutomationAnywhere/GlobalCache -o inhouse/packages/catalog.json
+```
+- jar 폴더가 `inhouse/packages/jars` 하나:
 ```
 python converter/src/a360convert/packages.py catalog inhouse/packages/jars -o inhouse/packages/catalog.json
 ```
+- 둘 다:
+```
+python converter/src/a360convert/packages.py catalog C:/ProgramData/AutomationAnywhere/GlobalCache inhouse/packages/jars -o inhouse/packages/catalog.json
+```
 
-**기대 결과**: 화면에 아래 모양의 JSON이 나온다.
+**기대 결과**: 화면에 아래 모양의 JSON이 나오고 `inhouse/packages/catalog.json`이 생긴다.
 ```
 {
-  "jar_files": 12,
-  "read_ok": 12,
-  "read_failed": []
+  "jar_files": 120,
+  "read_ok": 85,
+  "read_failed_count": 35,
+  "read_failed": ["...", "..."]   (앞 20개만 보인다)
 }
 ```
-그리고 `inhouse/packages/catalog.json` 파일이 생긴다.
+- GlobalCache에는 패키지가 아닌 보조 jar(라이브러리)도 섞여 있다. 그래서 `read_failed_count`가 크고 명령이 종료 코드 1로 끝나는 것은 **정상**이다.
 
-**확인**
-- `read_ok`가 `jar_files`와 같으면 → 5단계로 간다.
-- `read_ok`가 1 이상이고 `read_failed`가 비어 있지 않으면 → 멈추지 않는다. `read_failed`의 jar 이름들을 7단계 보고서의 "읽지 못한 jar"에 적기 위해 기억해 두고 5단계로 간다. (명령은 이때 종료 코드 1로 끝나는데, 이것은 정상이다.)
+**확인**: `read_ok`가 1 이상이면 5단계로 간다.
 
 **실패하면**
 | 증상 | 할 일 |
 | --- | --- |
-| `read_ok`가 0 | 멈춤. `catalog.json`을 열어 첫 번째 항목의 `error`와 `json_files` 값을 그대로 보고한다. 사용자에게 요청: "jar 안의 구조가 예상과 다릅니다. 이 보고를 바깥 Claude에게 전달해 주세요." (도구를 고치지 않는다) |
-| `폴더가 없습니다` 출력 | 2단계로 돌아간다 |
+| `read_ok`가 0 | 멈춤. `catalog.json`을 열어 처음 3개 항목의 `jar`, `error`, `json_files` 값을 그대로 보고한다. 사용자에게 요청: "jar 안의 구조가 예상과 다릅니다. 이 보고를 바깥 Claude에게 전달해 주세요." (도구를 고치지 않는다) |
+| `폴더가 없습니다` 출력 | 1단계로 돌아간다 |
 | 그 밖의 오류(Traceback 등) | 멈춤. 오류 마지막 5줄을 보고한다 |
 
 ---
 
 ## 5단계. 변환기와 비교 (`check/`)
 
-**입력**: `catalog.json`, `packages.csv`
+**입력**: `catalog.json`, `packages.csv`(2단계에서 만들었을 때만)
 
-**할 일**: 명령 실행
+**할 일**: `packages.csv`가 있으면 첫 번째, 없으면 두 번째 명령을 실행한다.
 ```
 python converter/src/a360convert/packages.py check --catalog inhouse/packages/catalog.json --list inhouse/packages/packages.csv -o inhouse/packages/check
+```
+```
+python converter/src/a360convert/packages.py check --catalog inhouse/packages/catalog.json -o inhouse/packages/check
 ```
 
 **기대 결과**
@@ -221,7 +226,7 @@ python converter/src/a360convert/packages.py check --catalog inhouse/packages/ca
 **실패하면**
 | 증상 | 할 일 |
 | --- | --- |
-| `packages.csv 첫 줄은 name,version,in_use 여야 합니다` | 1단계 2번의 형식으로 `packages.csv` 첫 줄만 고치고 이 단계를 다시 한다. 두 번째도 같으면 멈춤 |
+| `packages.csv 첫 줄은 name,version,in_use 여야 합니다` | 2단계 3번의 형식으로 `packages.csv` 첫 줄만 고치고 이 단계를 다시 한다. 두 번째도 같으면 멈춤 |
 | `UnicodeDecodeError` | `packages.csv`를 UTF-8로 다시 저장하고 이 단계를 다시 한다. 두 번째도 같으면 멈춤 |
 | 그 밖의 오류 | 멈춤. 오류 마지막 5줄을 보고한다 |
 
@@ -240,6 +245,8 @@ python converter/src/a360convert/packages.py check --catalog inhouse/packages/ca
 | `meets_min`이 `false` | "Python Script <version> - 기준(2.17.1 이상) 미달" |
 
 그리고 Bot Agent는 항상 이 문장을 쓴다: "Bot Agent 21.250 - Python Script 설치 조건(21.118 이상) 충족".
+
+마지막으로 `summary.md`의 "Bot Agent 21.250보다 높은 버전이 필요한 명령: N개" 줄을 그대로 옮긴다. N이 1 이상이면 coverage.json의 각 패키지 `needs_newer_bot_agent` 값을 보고서 3절에 적는다 (판단하지 않는다).
 
 추가로, `python_script.commands`의 **명령 이름 목록**을 그대로 옮겨 적는다 (7단계 보고서 3절).
 
@@ -260,17 +267,19 @@ python converter/src/a360convert/packages.py check --catalog inhouse/packages/ca
 
 - 날짜: <오늘 날짜 YYYY-MM-DD>
 - 공통 코드 버전: <VERSION 값>
-- 패키지 목록: <packages.csv 줄 수>개 (사용 표시 <in_use 개수>개) / jar: <jar 개수>개 / 읽은 jar: <read_ok>개
+- 패키지 목록: <packages.csv 줄 수, 없으면 "없음"> / jar 폴더: <1단계에서 정한 폴더> / jar: <jar_files>개 / 읽은 패키지 jar: <read_ok>개
 
 ## 1. 요약
 <check/summary.md 내용을 그대로 붙여 넣는다>
 
 ## 2. 읽지 못한 jar
-<coverage.json의 jar_errors: 줄마다 "- jar 이름: error"> 
+<coverage.json의 jar_errors 개수> (GlobalCache의 보조 jar는 원래 읽히지 않는다. 이름은 적지 않는다)
 
 ## 3. Python Script / Bot Agent
 - <6단계 결론 문장 1>
 - <6단계 결론 문장 2>
+- <summary.md의 "Bot Agent 21.250보다 높은 버전이 필요한 명령" 줄>
+- (N이 1 이상일 때) <패키지>: <needs_newer_bot_agent, 쉼표로>
 - Python Script 명령: <python_script.commands의 이름들, 쉼표로>
 
 ## 4. 목록과 jar 대조
@@ -283,7 +292,7 @@ python converter/src/a360convert/packages.py check --catalog inhouse/packages/ca
 <converter_packages_missing_in_catalog: 줄마다 "- 이름">
 (jar를 안 넣었거나, 사내에서는 패키지 이름이 다를 수 있다. 어느 쪽인지 판단하지 않는다)
 
-## 6. 패키지별 미지원 명령 (사용 표시한 패키지 먼저, 그다음 나머지. 각 묶음 안에서는 이름 순)
+## 6. 패키지별 미지원 명령 (패키지 이름 순)
 ### <패키지 이름> <버전>
 - 미지원 명령(<개수>): <commands_unsupported, 쉼표로>
 - 미지원 조건(<개수>): <conditionals_unsupported, 쉼표로>
@@ -304,7 +313,7 @@ python converter/src/a360convert/packages.py check --catalog inhouse/packages/ca
 바깥 Claude가 미지원 명령의 변환 규칙을 만들려면 **명령 이름과 속성 이름**이 필요하다. 이것은 A360 제품의 일반 정보지만, 회사 밖으로 보낼지는 **사용자가 정한다.**
 
 **할 일**
-1. `inhouse/packages/export_candidates.md`를 만든다. 대상은 `packages.csv`에서 `in_use`가 `Y`인 패키지 중 미지원 명령이 있는 패키지다. `in_use=Y`가 하나도 없으면 미지원 명령이 있는 모든 패키지를 대상으로 한다.
+1. `inhouse/packages/export_candidates.md`를 만든다. 대상은 coverage.json `packages` 중 미지원 명령이 있는 모든 패키지다 (GlobalCache에서 읽었으므로 모두 사내 bot이 쓰는 패키지다).
 2. 형식 (한 명령에 한 줄, catalog.json의 값을 그대로):
    ```
    # 반출 후보: 미지원 명령의 이름과 속성 (A360 제품 정보)
@@ -328,9 +337,9 @@ python converter/src/a360convert/packages.py check --catalog inhouse/packages/ca
 | 칸 | 넣을 내용 (형식) |
 | --- | --- |
 | A | `패키지 점검 지시서(PACKAGES_TASK) 1~8단계 수행` |
-| B | `점검목록 Bot Agent 버전 - 21.250 - 조건 충족` / `Python Script - <버전> - 기준 충족 또는 미달` / `패키지 목록 - <N>개, 사용 <M>개, jar <K>개 읽음` / 사용 표시 패키지마다 `<패키지> <버전> - 명령 지원 <a>/<b>, 조건 <c>/<d>, 속성 불일치 <e>` |
+| B | `점검목록 Bot Agent 버전 - 21.250 - 조건 충족` / `Python Script - <버전> - 기준 충족 또는 미달` / `패키지 jar - <read_ok>개 읽음, 목록 <packages.csv 줄 수 또는 없음>` / `Bot Agent보다 높은 버전 필요 명령 - <N>개` / 미지원 명령 수가 많은 순서로 최대 8개 패키지만 `<패키지> <버전> - 명령 지원 <a>/<b>, 조건 <c>/<d>, 속성 불일치 <e>` |
 | C | 읽지 못한 jar가 있으면 `converter 패키지 도구 - jar <개수>개 읽기 실패 - <error 문구>`. 없으면 "없음" |
-| D | 사용 표시 패키지 중 미지원 명령이 있으면 패키지마다 `converter - <패키지> 미지원 명령 <개수>개 변환 지원 - 사내 bot 사용 패키지 - 상`. 속성 불일치가 있으면 `converter - <패키지>.<명령> 속성 이름 불일치(<missing>) 확인 - 사내 버전에서 이름이 다름 - 중`. 5절 이름 못 찾은 패키지가 있으면 `converter - 사내 jar에 없는 패키지 이름 <목록> 확인 - 이름이 다를 수 있음 - 중` |
+| D | 미지원 명령이 많은 순서로 최대 5개 패키지마다 `converter - <패키지> 미지원 명령 <개수>개 변환 지원 - 사내 bot 사용 패키지 - 상`. 속성 불일치가 있으면 `converter - <패키지>.<명령> 속성 이름 불일치(<missing>) 확인 - 사내 버전에서 이름이 다름 - 중`. 5절 이름 못 찾은 패키지가 있으면 `converter - 사내 jar에 없는 패키지 이름 <목록> 확인 - 이름이 다를 수 있음 - 중` |
 | E | `inhouse/hotfixes.md` 기준 (이 작업에서는 임시 수정을 하지 않는다) |
 | F | 8단계 답이 "보내도 돼"면 `반출 후보 목록(미지원 명령 이름·속성) 별도 전달 예정, 받을 형식 괜찮은지?`. 아니면 "없음" |
 | G | `사용자: 사내 bot으로 변환 테스트` |
@@ -355,6 +364,8 @@ python converter/src/a360convert/packages.py check --catalog inhouse/packages/ca
 | 같은 패키지가 목록에 여러 버전 | 줄을 여러 개 쓴다. 비교는 도구가 jar 중 가장 높은 버전으로 한다 |
 | 목록 버전과 jar 버전이 다름 | 고치지 않는다. 보고서 4절에 그대로 적는다 |
 | 사용자 정의(회사 제작) 패키지 jar가 섞여 있음 | 4·5단계는 그대로 진행. 8단계 반출 후보와 9단계 메모에서만 뺀다 |
-| 미지원 명령이 아주 많음 (예: 수백 개) | 정상이다. 그대로 적는다 |
+| GlobalCache에 같은 패키지 여러 버전 | 정상이다. 도구가 가장 높은 버전으로 비교하고 보고서 4절에 버전 목록을 적는다 |
+| 사용자가 jar를 인터넷에서 내려받자고 함 | 이 작업에서는 내려받지 않는다. GlobalCache로 충분하다고 답한다 |
+| 미지원 명령이 아주 많음 (예: 수백 개) | 정상이다. 보고서에는 그대로 적고, 메모에는 9단계 표의 개수 제한만 지킨다 |
 | 사용자가 이 문서에 없는 일을 시킴 | 이 작업을 끝낸 뒤 따로 한다고 답하고, 먼저 이 작업을 마친다. 사용자가 "지금 해"라고 하면 그 말을 따른다 |
 | 도구 결과가 이상해 보임 | 도구를 고치지 않는다. 보고서에 그대로 적고, 메모 C칸에 "패키지 도구 결과 확인 필요 - 어떤 점이"로 적는다 |
