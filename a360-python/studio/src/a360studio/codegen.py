@@ -12,6 +12,34 @@ from .recording import Builder, screen_of, slug
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[3] / "task-template"  # 저장소 안에서 실행할 때
 
+# PyRunner "Python 파일 실행" 액션으로 이 과제를 바로 돌려 보는 연결 파일 (시험용. 운영은 launcher)
+PYRUNNER_BRIDGE = '''"""PyRunner "Python 파일 실행" 액션으로 이 폴더의 main.py를 바로 돌려 보는 연결 파일 (시험용).
+
+A360 bot 설정: .py 파일 경로 = 이 파일, 입력(사전) = input.sample.json의 inputs와 같은 키,
+자격 증명 이름 = main.py의 ctx.secret("...") 안의 이름. 운영에서는 "Python 과제 실행 (launcher)"를 쓴다.
+"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from a360kit.runner import execute
+
+here = Path(__file__).resolve().parent
+data = json.load(sys.stdin)
+data.setdefault("artifacts_dir", str(here / ".runs" / "last"))  # 실패하면 스크린샷, HTML이 여기에 남는다
+with tempfile.TemporaryDirectory() as tmp:
+    inp, out = Path(tmp) / "in.json", Path(tmp) / "out.json"
+    inp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")  # 비밀 값이 든 파일은 끝나면 지워진다
+    execute(here / "main.py", inp, out)
+    res = json.loads(out.read_text(encoding="utf-8"))
+if res.get("error"):
+    res["error"].pop("traceback", None)
+res["steps_done"] = ", ".join(f"{s['name']}:{s['status']}" for s in res.get("steps", []))
+Path(os.environ["A360PY_OUT"]).write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+'''
+
 
 def _url_part(url: str, prev_url: str | None) -> str:
     """page.expect(url=...)에 넣을 부분. 주소 전체 대신 경로만 써서 서버 주소가 바뀌어도 맞게 한다."""
@@ -137,6 +165,7 @@ def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: st
                 shutil.copy2(item, out_dir / item.name)
     src, inputs, todos = render(b, mode=mode, task_name=task_name)
     (out_dir / "main.py").write_text(src, encoding="utf-8")
+    (out_dir / "pyrunner_run.py").write_text(PYRUNNER_BRIDGE, encoding="utf-8")
     (out_dir / "selectors.json").write_text(json.dumps(b.selectors, ensure_ascii=False, indent=2), encoding="utf-8")
     sys_name = next(iter(b.selectors)).split(".")[0] if b.selectors else "SYSTEM"
     old_path = out_dir / "input.sample.json"

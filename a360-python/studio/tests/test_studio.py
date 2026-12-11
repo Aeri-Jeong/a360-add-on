@@ -144,6 +144,14 @@ def test_record_then_run(session, tmp_path):
     assert bad["status"] == "error" and bad["error"]["type"] == "ScreenMismatchError"
     code, text = _regulation(task)
     assert code == 0, text
+    # PyRunner "Python 파일 실행" 액션과 같은 방식(표준 입력 JSON, A360PY_OUT 결과 파일)으로 실행
+    sample = json.loads((task / "input.sample.json").read_text(encoding="utf-8"))
+    payload = {"inputs": sample["inputs"], "secrets": {"SHOP": {"user": "standard_user", "password": "secret_sauce"}}}
+    res_file = tmp_path / "pyrunner_out.json"
+    subprocess.run([sys.executable, str(task / "pyrunner_run.py")], input=json.dumps(payload), text=True, timeout=120,
+                   env=dict(os.environ, A360KIT_HEADLESS="1", A360PY_OUT=str(res_file)), check=True)
+    res = json.loads(res_file.read_text(encoding="utf-8"))
+    assert res["status"] == "success" and res["steps_done"].count(":success") == 3
 
 
 class FakeLLM:

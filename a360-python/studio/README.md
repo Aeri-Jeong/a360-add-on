@@ -72,6 +72,10 @@ LLM에게 가는 것과 가지 않는 것:
 
 ## 시험 실행
 
+과제 폴더에는 `pyrunner_run.py`도 만들어진다. A360 bot에서 PyRunner "Python 파일 실행" 액션의 .py 경로로 이 파일을 지정하면 그 폴더의 main.py가 바로 돈다 (시험용. 운영은 launcher). 입력 사전의 키는 `input.sample.json`의 inputs와 같게, 자격 증명 이름은 `--system` 값과 같게 넣는다. 결과 사전에 `status`, `steps_done`(단계별 성공 여부)이 나온다.
+
+직접 명령으로:
+
 `guide`의 `시험` 명령, 또는 직접:
 
 ```
@@ -89,7 +93,7 @@ python -m a360kit.runner --script 과제폴더/main.py --input 시험입력.json
 
 ## 확인한 것
 
-테스트 10개 통과 (`pytest studio/tests`):
+테스트 10개 통과 (`pytest studio/tests`), 생성된 과제를 PyRunner와 같은 방식(표준 입력 JSON, A360PY_OUT 결과 파일)으로 `pyrunner_run.py`를 실행해 성공 확인 포함:
 - 녹화 규칙(입력 합치기, 비밀번호·ID 처리, 화면 이동 확인, critical), LLM 답 해석
 - 로컬 모의 쇼핑몰에서 실제 브라우저로 녹화 -> 생성 -> 생성된 main.py 실행 성공, 틀린 비밀번호면 `ScreenMismatchError`로 멈춤, 생성 결과가 규정 검수 통과
 - 말로 지시하기(가짜 LLM)로 3단계를 쌓고 틀린 단계는 버린 뒤 생성된 코드 실행 성공. 비밀 값이 코드, 녹화본, LLM 질문에 들어가지 않음
