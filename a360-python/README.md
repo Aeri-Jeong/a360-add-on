@@ -7,7 +7,7 @@
 | `launcher/` | PyRunner 런처. 자체 패키지에서 `--stdin`으로 호출 (공식 Python Script 액션 방식도 유지). 승인 태그 소스 받기(`latest`면 최신 정식 Release), venv, 하위 프로세스 실행, 타임아웃, 실행 기록 공용 폴더 업로드, Edge 기본 설정 | 테스트 8개 통과. 가짜 GitHub 서버로 최신 Release 선택, a360kit wheel 설치, 실패 기록 업로드까지 한 번에 확인 |
 | `task-template/` | 새 과제 저장소 템플릿 + 배포 전 규정 검수 (policy.yaml, check.py, GitHub Actions) | 테스트 4개 통과 |
 | `converter/` | A360 taskbot JSON -> Python 변환기 (`python -m a360convert bot.json -o out/ --system ERP`). Recorder 셀렉터는 저장소 키와 자동 복구 지문 형식으로 바로 저장. 사내 패키지 jar와 변환기 지원 범위 비교 도구(`python -m a360convert.packages`, 절차는 `handoff/PACKAGES_TASK.md`) | 테스트 20개 통과, 2개는 이 환경에 Playwright·a360kit이 없어 건너뜀. 패키지 도구는 가짜 jar로만 확인. 공개 샘플 4개 변환, 변환 결과를 모의 쇼핑몰에서 끝까지 실행, Recorder 캡처(웹·데스크톱) 키·지문 변환 |
-| `studio/` | 새 과제 개발 도구. 화면 시연 녹화(`record`) 또는 말로 지시하며 LLM이 한 단계씩 실행(`guide`)해서 과제 폴더를 만든다. LLM 연결은 API, 채팅창 붙여 넣기, 없음, 직접 만든 클래스 중 고름. 사용법은 `studio/README.md` | 테스트 4개 통과. 모의 쇼핑몰에서 녹화 -> 생성 -> 생성된 코드 실행까지, 가짜 LLM으로 말로 지시하기 확인. 사내 화면, 사내 LLM은 미확인 |
+| `studio/` | 새 과제 개발 도구. 화면 시연 녹화(`record`) 또는 말로 지시하며 LLM이 한 단계씩 실행(`guide`)해서 과제 폴더를 만든다. LLM은 자동 연결(사내 API -> PC의 Claude Code -> opencode -> 채팅창 붙여 넣기), 안 될 때만 설정 파일. 사용법은 `studio/README.md` | 테스트 10개 통과. 모의 쇼핑몰에서 녹화 -> 생성 -> 생성된 코드 실행까지, 가짜 LLM 서버로 API·Claude Code·opencode 실제 호출 확인. 사내 화면, 사내 LLM은 미확인 |
 | `selector-store/` | 셀렉터 저장소. DB 스키마(PostgreSQL, 시험용 SQLite) + 조회 API 서버 + 승인 화면 | 테스트 6개가 SQLite, PostgreSQL 16 양쪽에서 통과. 승인 화면 브라우저 확인 |
 | `samples/bot-json/` | 공개 저장소에서 모은 A360 bot JSON 샘플 6개 | |
 | `handoff/`, `CLAUDE.md`, `.claude/commands/` | 회사 안 Claude Code가 작업일지를 쓰고 `/handoff`로 짧은 전달 메모를 만드는 설정. 사용법은 `handoff/GUIDE.md` | 메모 점검 스크립트(`handoff/check_memo.py`) 수동 확인 |

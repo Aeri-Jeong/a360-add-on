@@ -1,7 +1,8 @@
 """명령줄 진입점.
 
     python -m a360studio record --url 시작주소 --system ERP -o 과제폴더
-    python -m a360studio guide  --url 시작주소 --system ERP -o 과제폴더 --llm paste
+    python -m a360studio guide  --url 시작주소 --system ERP -o 과제폴더          (LLM은 자동 연결)
+    python -m a360studio llm-check                                          (LLM 연결 점검)
     python -m a360studio rebuild 과제폴더/recording.json --system ERP -o 과제폴더   (녹화본으로 다시 만들기)
 """
 from __future__ import annotations
@@ -75,8 +76,12 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--name", help="과제 이름 (기본: 폴더 이름)")
         sp.add_argument("--channel", help="msedge 또는 chrome (기본: Windows는 Edge)")
         if name == "guide":
-            sp.add_argument("--llm", default="paste", help="api | paste | none | 모듈:클래스 (기본 paste)")
+            sp.add_argument("--llm", default=None,
+                            help="auto | api | claude | opencode | paste | none | 모듈:클래스 (기본: 설정 파일 값, 없으면 auto)")
         sp.set_defaults(fn=fn)
+    sp = sub.add_parser("llm-check", help="이 PC에서 쓸 수 있는 LLM을 찾아 연결을 시험한다")
+    sp.add_argument("--only", choices=["api", "claude", "opencode"])
+    sp.set_defaults(fn=lambda a: __import__("a360studio.brains", fromlist=["check"]).check(a.only))
     sp = sub.add_parser("rebuild")
     sp.add_argument("recording")
     sp.add_argument("--system")

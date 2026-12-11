@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import codegen, recording
-from .brains import Brain, NoLLM
+from .brains import Brain, LLMFailed, NoLLM
 
 ROLE_KO = {"textbox": "입력칸", "button": "버튼", "link": "링크", "combobox": "선택상자", "checkbox": "체크박스",
            "radio": "라디오", "tab": "탭", "menuitem": "메뉴", "option": "항목"}
@@ -291,8 +291,8 @@ class Guide:
             prompt = build_prompt(cmd, self.s.page.url, self.s.title(), planned, [st["name"] for st in self.steps])
             try:
                 ans = parse_answer(self.brain.ask(SYSTEM, prompt))
-            except NoLLM as exc:
-                self.c.say(str(exc))
+            except (NoLLM, LLMFailed) as exc:
+                self.c.say(f"{exc}\n직접 명령(클릭 3 등)은 LLM 없이도 됩니다. 연결 점검: python -m a360studio llm-check")
                 return True
             except (ValueError, json.JSONDecodeError) as exc:
                 self.c.say(f"LLM 답을 이해하지 못했습니다: {exc}. 다시 말해 보거나 직접 명령을 쓰세요.")
@@ -401,6 +401,7 @@ class Guide:
 
     def loop(self) -> None:
         self.c.say("말로 지시하면 한 단계씩 실행합니다. 명령 목록은 '도움'. 끝내려면 '끝'.")
+        self.c.say(f"LLM 연결: {getattr(self.brain, 'label', type(self.brain).__name__)}")
         while True:
             if self.s.closed:
                 self.c.say("브라우저가 닫혔습니다. 지금까지 쌓은 단계로 저장합니다.")

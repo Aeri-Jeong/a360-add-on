@@ -5,7 +5,8 @@
 | 방식 | 명령 | 언제 |
 | --- | --- | --- |
 | 화면 시연 녹화 | `python -m a360studio record --url 시작주소 --system ERP -o 과제폴더` | 업무 순서를 이미 알고 있어서 한 번 해 보이면 될 때 |
-| 말로 지시하기 | `python -m a360studio guide --url 시작주소 --system ERP -o 과제폴더 --llm paste` | "로그인해줘", "이번 달로 조회해줘"처럼 말하면서 한 단계씩 확인하며 만들 때 |
+| 말로 지시하기 | `python -m a360studio guide --url 시작주소 --system ERP -o 과제폴더` | "로그인해줘", "이번 달로 조회해줘"처럼 말하면서 한 단계씩 확인하며 만들 때 |
+| LLM 연결 점검 | `python -m a360studio llm-check` | guide 전에 어떤 LLM이 잡히는지 확인할 때 |
 | 다시 만들기 | `python -m a360studio rebuild 과제폴더/recording.json --system ERP -o 과제폴더` | 생성 규칙이 바뀐 새 버전을 받은 뒤 같은 녹화본으로 다시 만들 때 |
 
 `--system`은 셀렉터 키 맨 앞 이름이다 (`ERP.login.user_id`). 사내 시스템마다 하나로 정해 두고 같은 이름을 쓴다.
@@ -37,14 +38,21 @@ pip install -e studio
 
 터미널에 지시를 쓰면 LLM이 지금 화면의 요소 목록을 보고 할 일을 정한다. 사람이 "실행할까요?"에 Enter를 누르면 브라우저에서 실제로 실행하고, 결과 화면을 본 뒤 "이 단계가 맞나요?"에 Enter를 누른 단계만 스크립트에 들어간다. `n`이면 그 단계를 버리고 화면을 되돌린다.
 
-LLM 연결 방식 (`--llm`):
+LLM 연결은 **자동**이다 (`--llm` 생략 = `auto`). 아래 순서로 찾아서 처음 되는 것을 쓰고, 실패하면 다음 것으로 넘어간다.
 
-| 값 | 뜻 |
-| --- | --- |
-| `paste` (기본) | 사내 LLM이 채팅 화면만 있을 때. 질문이 화면과 `과제폴더/.studio/llm_question.txt`에 나오면 채팅창에 붙여 넣고, LLM 답(JSON)을 터미널에 붙여 넣은 뒤 마지막 줄에 `끝` |
-| `api` | 사내 LLM이 OpenAI 호환 API일 때. 환경 변수 `A360KIT_LLM_BASE_URL`, `A360KIT_LLM_MODEL`, `A360KIT_LLM_API_KEY`. JSON 강제 옵션을 모르는 LLM이면 `A360STUDIO_LLM_JSON_MODE=0` |
-| `none` | LLM 없이 아래 직접 명령만 쓴다 |
-| `모듈:클래스` | 사내 LLM API 형식이 OpenAI와 다를 때. `ask(system, prompt) -> str` 함수 하나만 있는 클래스를 만들어 지정 |
+| 순서 | 방식 | 자동으로 잡히는 조건 |
+| --- | --- | --- |
+| 1 | 사내 LLM API (OpenAI 호환) | 환경 변수 `A360KIT_LLM_BASE_URL`, `A360KIT_LLM_MODEL`(토큰은 `A360KIT_LLM_API_KEY`)이 있거나 설정 파일 `api`에 주소가 있을 때 |
+| 2 | Claude Code | PC에서 `claude` 명령이 실행될 때. 그 PC의 Claude Code 로그인과 설정(사내 LLM 연결 포함)을 그대로 쓴다 |
+| 3 | opencode | PC에서 `opencode` 명령이 실행될 때. 그 PC의 opencode 설정(사내 LLM 연결 포함)을 그대로 쓴다 |
+| 4 | 붙여 넣기 | 위가 모두 안 될 때. 질문이 화면과 `과제폴더/.studio/llm_question.txt`에 나오면 채팅창에 붙여 넣고, 답(JSON)을 터미널에 붙여 넣은 뒤 마지막 줄에 `끝` |
+
+- 먼저 `python -m a360studio llm-check`로 무엇이 잡히고 실제로 답하는지 확인한다.
+- Claude Code와 opencode는 빈 임시 폴더에서 질문만 받아 답하게 실행한다 (Claude Code는 도구 끔, opencode는 파일 수정이 막힌 `plan` 에이전트). 과제 파일을 건드리지 않는다. 옛 버전이라 이 옵션을 모르면 기본 옵션으로 다시 시도한다.
+- 하나로 정하려면 `--llm api`, `--llm claude`, `--llm opencode`, `--llm paste`, `--llm none`.
+- **자동으로 안 될 때만** 수동 설정: `studio/studio.config.example.json`을 복사해 명령을 실행하는 폴더의 `studio.config.json`(또는 사용자 폴더의 `.a360studio.json`)으로 저장하고 빈 칸만 채운다. 예: `claude` 명령 위치(`cmd`), 사내 API 주소와 모델(`api`), opencode 모델(`provider/model`), 찾는 순서(`order`). 토큰 값은 파일에 쓰지 않고 환경 변수 이름만 적는다.
+- 사내 LLM API 형식이 OpenAI와 다르면 `ask(system, prompt) -> str` 함수 하나만 있는 클래스를 만들어 `--llm 모듈:클래스`로 지정한다.
+- JSON 강제 옵션(`response_format`)을 모르는 API면 자동으로 빼고 다시 묻는다. 끄려면 설정의 `"json_mode": false`.
 
 LLM 없이도 쓸 수 있는 직접 명령 (`도움`을 입력하면 나옴):
 
@@ -81,4 +89,8 @@ python -m a360kit.runner --script 과제폴더/main.py --input 시험입력.json
 
 ## 확인한 것
 
-테스트 4개 통과 (`pytest studio/tests`): 녹화 규칙(입력 합치기, 비밀번호·ID 처리, 화면 이동 확인, critical), LLM 답 해석, 로컬 모의 쇼핑몰에서 실제 브라우저로 녹화 -> 생성 -> 생성된 main.py 실행 성공, 틀린 비밀번호면 `ScreenMismatchError`로 멈춤, 생성 결과가 규정 검수 통과, 말로 지시하기(가짜 LLM)로 3단계를 쌓고 틀린 단계는 버린 뒤 생성된 코드 실행 성공. 비밀 값이 코드, 녹화본, LLM 질문에 들어가지 않는 것도 확인했다.
+테스트 10개 통과 (`pytest studio/tests`):
+- 녹화 규칙(입력 합치기, 비밀번호·ID 처리, 화면 이동 확인, critical), LLM 답 해석
+- 로컬 모의 쇼핑몰에서 실제 브라우저로 녹화 -> 생성 -> 생성된 main.py 실행 성공, 틀린 비밀번호면 `ScreenMismatchError`로 멈춤, 생성 결과가 규정 검수 통과
+- 말로 지시하기(가짜 LLM)로 3단계를 쌓고 틀린 단계는 버린 뒤 생성된 코드 실행 성공. 비밀 값이 코드, 녹화본, LLM 질문에 들어가지 않음
+- LLM 연결: 가짜 LLM 서버를 띄워 API 호출, 실제 Claude Code(2.1) 명령, 실제 opencode(1.19) 명령으로 질문이 가고 답이 돌아오는 것, 자동 연결이 실패한 방식을 건너뛰고 다음 방식(마지막은 붙여 넣기)으로 넘어가는 것, 예시 설정 파일을 그대로 복사해도 동작이 바뀌지 않는 것
