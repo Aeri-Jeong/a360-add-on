@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "a360studio"
-version = "0.1.0"
+version = "0.2.0"
 description = "새 과제 개발 도구: 화면 시연 녹화, 말로 지시하며 한 단계씩 실행 -> a360kit 과제 스크립트"
 requires-python = ">=3.10"
 dependencies = ["a360kit[web]"]
@@ -16,7 +16,7 @@ a360studio = "a360studio.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-a360studio = ["*.js"]
+a360studio = ["*.js", "web/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "../a360kit/src"]

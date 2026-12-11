@@ -176,40 +176,88 @@ def plan_text(a: dict[str, Any], by_idx: dict[int, dict[str, Any]]) -> str:
             "goto": f"주소 이동: {a.get('url')}", "expect": f"확인: 화면에 '{a.get('text')}' 글자"}[a["do"]]
 
 
-# ---- 진행 ---------------------------------------------------------------------
-class Guide:
-    def __init__(self, session: Any, brain: Brain, console: Any, out_dir: Path, *, system: str | None = None,
+# ---- 진행 (화면 없이 쓰는 핵심. 앱과 명령 창이 같이 쓴다) -------------------------------
+_VERB = {"click": "클릭", "fill": "입력", "select": "선택", "press": "키 누르기", "goto": "주소 이동", "expect": "화면 확인"}
+
+
+def needs_of(actions: list[dict[str, Any]], by_idx: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    """실행 전에 사람에게 받아야 하는 값 ({{secret}}, {{ask:...}})."""
+    out = []
+    for i, a in enumerate(actions):
+        v = str(a.get("value") or "")
+        el = by_idx.get(a.get("el", -1))
+        target = describe(el) if el else ""
+        if v == "{{secret}}":
+            out.append({"i": i, "label": f"비밀 값 (화면에 안 보이고 저장하지 않음) {target}", "secret": True})
+        else:
+            m = re.fullmatch(r"\{\{ask:(.*)\}\}", v)
+            if m:
+                out.append({"i": i, "label": f"{m.group(1).strip()} {target}".strip(), "secret": False})
+    return out
+
+
+class Workshop:
+    """말로 지시하기의 핵심. 계획 -> (값 받기) -> 실행 -> 맞음/아니오. 사람과 묻고 답하는 일은 하지 않는다."""
+
+    def __init__(self, session: Any, brain: Brain | None, out_dir: Path, *, system: str | None = None,
                  task_name: str | None = None, template: Path | None = None):
-        self.s, self.brain, self.c = session, brain, console
+        self.s, self.brain = session, brain
         self.out_dir, self.system, self.task_name, self.template = Path(out_dir), system, task_name, template
         self.mark = len(session.events)
         self.steps: list[dict[str, Any]] = []  # {"name", "start", "end"}
         self.last_list: list[dict[str, Any]] = []
+        self.pending: dict[str, Any] | None = None  # 실행했고 맞음/아니오를 기다리는 단계
 
-    # 요소 목록
-    def _elements(self) -> list[dict[str, Any]]:
+    # 화면 요소
+    def elements(self) -> list[dict[str, Any]]:
         self.last_list = self.s.elements()
         return self.last_list
 
-    def show_list(self, all_: bool = False) -> None:
-        els = self._elements()
-        self.c.say(f"지금 화면: {self.s.title()} ({self.s.page.url})")
-        for e in els if all_ else els[:80]:
-            self.c.say("  " + describe(e))
-        if not all_ and len(els) > 80:
-            self.c.say(f"  ... {len(els) - 80}개 더 있음 ('목록 전체')")
+    # 계획
+    def _plan(self, actions: list[dict[str, Any]], name: str, planned: list[dict[str, Any]], say: str = "") -> dict[str, Any]:
+        by_idx = {e["idx"]: e for e in planned}
+        return {"name": name, "say": say, "actions": actions, "planned": planned,
+                "desc": [plan_text(a, by_idx) for a in actions], "needs": needs_of(actions, by_idx)}
 
-    def _value(self, v: Any) -> str:
-        v = "" if v is None else str(v)
-        if v == "{{secret}}":
-            return self.c.ask("비밀 값을 입력하세요 (화면에 안 보이고 저장하지 않음): ", secret=True)
-        m = re.fullmatch(r"\{\{ask:(.*)\}\}", v)
-        if m:
-            return self.c.ask(f"{m.group(1).strip()}: ")
-        return v
+    def plan_direct(self, actions: list[dict[str, Any]], name: str) -> dict[str, Any]:
+        return self._plan(actions, name, self.last_list or self.elements())
 
-    def execute(self, actions: list[dict[str, Any]], planned: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """조작을 차례로 실행한다. 앞 조작으로 화면이 바뀔 수 있으므로 매번 요소를 다시 모아 같은 요소를 찾는다."""
+    def question(self, instruction: str) -> tuple[str, str, list[dict[str, Any]]]:
+        planned = self.elements()
+        return SYSTEM, build_prompt(instruction, self.s.page.url, self.s.title(), planned,
+                                    [st["name"] for st in self.steps]), planned
+
+    def plan_from_answer(self, instruction: str, answer: str, planned: list[dict[str, Any]]) -> dict[str, Any]:
+        ans = parse_answer(answer)
+        return self._plan(ans["actions"], instruction, planned, ans["say"])
+
+    def plan_llm(self, instruction: str) -> dict[str, Any]:
+        if self.brain is None:
+            raise NoLLM("LLM이 연결되지 않았습니다")
+        system, prompt, planned = self.question(instruction)
+        return self.plan_from_answer(instruction, self.brain.ask(system, prompt), planned)
+
+    # 실행
+    def _resolve(self, a: dict[str, Any], values: dict[str, str]) -> str:
+        return values.get(str(a["_i"]), "") if "_i" in a else str(a.get("value") or "")
+
+    def run(self, plan: dict[str, Any], values: dict[str, str] | None = None) -> dict[str, Any]:
+        """계획을 실행한다. 성공하면 pending이 생기고 confirm()을 기다린다. 실패하면 바로 되돌린다."""
+        values = {str(k): v for k, v in (values or {}).items()}
+        need_idx = {n["i"] for n in plan["needs"]}
+        acts = [dict(a, _i=i) if i in need_idx else a for i, a in enumerate(plan["actions"])]
+        before_url, start = self.s.page.url, len(self.s.events)
+        try:
+            expects = self._execute(acts, plan["planned"], values)
+        except Exception as exc:
+            self._rollback(start, before_url)
+            return {"ok": False, "error": f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"}
+        self.last_list = []
+        self.mark = start
+        self.pending = {"name": plan["name"], "expects": expects, "before_url": before_url, "start": start}
+        return {"ok": True, "url": self.s.page.url, "title": self.s.title()}
+
+    def _execute(self, actions: list[dict[str, Any]], planned: list[dict[str, Any]], values: dict[str, str]) -> list[dict[str, Any]]:
         expects: list[dict[str, Any]] = []
         wanted = {e["idx"]: _identity(e) for e in planned}
         for a in actions:
@@ -223,114 +271,49 @@ class Guide:
                 ident = wanted.get(a["el"])
                 if ident is None:
                     raise LookupError(f"{a['el']}번 요소가 목록에 없습니다")
-                now = self.s.elements()
-                match = [e for e in now if _identity(e) == ident]
+                match = [e for e in self.s.elements() if _identity(e) == ident]
                 if not match:
                     raise LookupError(f"{a['el']}번 요소가 화면에서 사라졌습니다 (앞 조작으로 화면이 바뀌었을 수 있음)")
                 handle = self.s.page.locator(f'[data-a360kit-idx="{match[0]["idx"]}"]').element_handle(timeout=3000)
                 if do == "click":
                     handle.click()
                 elif do == "fill":
-                    handle.fill(self._value(a.get("value")))
+                    handle.fill(self._resolve(a, values))
                 elif do == "select":
-                    handle.select_option(label=self._value(a.get("value")))
+                    handle.select_option(label=self._resolve(a, values))
                 elif do == "press":
                     handle.press(a.get("key") or "Enter")
             self.s.settle()
         return expects
 
-    def _discard_since(self, start: int) -> None:
-        for ev in self.s.events[start:]:
-            ev["discard"] = True
+    def manual_begin(self) -> None:
+        """사람이 브라우저에서 직접 조작한 것을 한 단계로 넣기 시작."""
+        self.s.settle()
+        self.mark = len(self.s.events)
+        self.pending = {"name": "직접 조작", "expects": [], "before_url": self.s.page.url, "start": self.mark, "manual": True}
 
-    def _yes(self, prompt: str) -> bool:
-        return self.c.ask(prompt).strip().lower() not in ("n", "no", "아니", "아니오", "x")
-
-    def handle(self, line: str) -> bool:
-        """한 줄 처리. False면 끝."""
-        cmd = line.strip()
-        if not cmd:
-            return True
-        word = cmd.split()[0]
-        if word in ("끝", "종료", "quit", "exit"):
-            self.save()
-            return False
-        if word in ("도움", "help", "?"):
-            self.c.say(HELP)
-            return True
-        if word in ("목록", "ls"):
-            self.show_list(all_="전체" in cmd)
-            return True
-        if word in ("저장", "save"):
-            self.save()
-            return True
-        if word in ("시험", "test"):
-            self.save()
-            self.test_run()
-            return True
-        if word in ("취소", "undo"):
-            self.undo()
-            return True
-        if word == "직접":
-            self.c.say("브라우저에서 직접 조작하세요. 다 했으면 여기서 Enter를 누르세요.")
-            self.c.ask("")
-            self.s.settle()
-            self._confirm(self.c.ask("이 단계의 이름: ").strip() or "직접 조작", [], self.s.page.url)
-            return True
-
-        before_url = self.s.page.url
-        planned = self.last_list or self._elements()
-        direct = parse_direct(cmd)
-        if direct is not None:
-            if not direct:
-                self.c.say("명령 형식이 맞지 않습니다. '도움'을 입력해 보세요.")
-                return True
-            actions, name = direct, cmd
-        else:
-            planned = self._elements()
-            prompt = build_prompt(cmd, self.s.page.url, self.s.title(), planned, [st["name"] for st in self.steps])
-            try:
-                ans = parse_answer(self.brain.ask(SYSTEM, prompt))
-            except (NoLLM, LLMFailed) as exc:
-                self.c.say(f"{exc}\n직접 명령(클릭 3 등)은 LLM 없이도 됩니다. 연결 점검: python -m a360studio llm-check")
-                return True
-            except (ValueError, json.JSONDecodeError) as exc:
-                self.c.say(f"LLM 답을 이해하지 못했습니다: {exc}. 다시 말해 보거나 직접 명령을 쓰세요.")
-                return True
-            if ans["say"]:
-                self.c.say(f"LLM: {ans['say']}")
-            actions, name = ans["actions"], cmd
-            if not actions:
-                return True
-        by_idx = {e["idx"]: e for e in planned}
-        self.c.say("할 일:\n" + "\n".join(f"  {i}. {plan_text(a, by_idx)}" for i, a in enumerate(actions, 1)))
-        if direct is None and not self._yes("실행할까요? [Enter=예 / n=아니오] "):
-            return True
-        start = len(self.s.events)
-        try:
-            expects = self.execute(actions, planned)
-        except Exception as exc:
-            self.c.say(f"실행 중 문제: {type(exc).__name__}: {str(exc).splitlines()[0][:200]}")
-            self._rollback(start, before_url)
-            return True
-        self.last_list = []
-        self.mark = start
-        self._confirm(name, expects, before_url)
-        return True
-
-    def _confirm(self, name: str, expects: list[dict[str, Any]], before_url: str) -> None:
-        self.c.say(f"지금 화면: {self.s.title()} ({self.s.page.url})")
-        start = self.mark
-        if self._yes("이 단계가 맞나요? [Enter=맞음, 단계에 넣기 / n=아니오, 버리고 되돌리기] "):
-            for ev in expects:
+    def confirm(self, ok: bool, name: str | None = None) -> str:
+        p = self.pending
+        if p is None:
+            return "확인할 단계가 없습니다."
+        self.pending = None
+        self.s.settle()
+        start = p["start"]
+        name = (name or p["name"]).strip() or p["name"]
+        if ok:
+            for ev in p["expects"]:
                 self.s.events.append({"kind": "expect", "text": ev.get("text")})
             for ev in self.s.events[start:]:
                 ev.setdefault("step", name)
             self.steps.append({"name": name, "start": start, "end": len(self.s.events)})
-            self.c.say(f"단계 {len(self.steps)} '{name}'을(를) 넣었습니다.")
-        else:
-            self._rollback(start, before_url)
-        self.mark = len(self.s.events)
+            self.mark = len(self.s.events)
+            return f"단계 {len(self.steps)} '{name}'을(를) 넣었습니다."
+        self._rollback(start, p["before_url"])
+        return "이 단계는 넣지 않았습니다. 화면을 되돌렸습니다 (입력칸에 넣은 글자는 남아 있을 수 있음)."
+
+    def _discard_since(self, start: int) -> None:
+        for ev in self.s.events[start:]:
+            ev["discard"] = True
 
     def _rollback(self, start: int, before_url: str) -> None:
         self._discard_since(start)
@@ -346,54 +329,185 @@ class Guide:
         self._discard_since(start)
         self.mark = len(self.s.events)
         self.last_list = []
-        self.c.say("이 단계는 넣지 않았습니다. 화면을 되돌렸습니다 (입력칸에 넣은 글자는 남아 있을 수 있음).")
 
-    def undo(self) -> None:
+    def undo(self) -> str:
         if not self.steps:
-            self.c.say("뺄 단계가 없습니다.")
-            return
+            return "뺄 단계가 없습니다."
         st = self.steps.pop()
         for ev in self.s.events[st["start"]:st["end"]]:
             ev["discard"] = True
-        self.c.say(f"단계 '{st['name']}'을(를) 뺐습니다. 브라우저 화면은 그대로이니 필요하면 직접 되돌려 주세요.")
+        return f"단계 '{st['name']}'을(를) 뺐습니다. 브라우저 화면은 그대로이니 필요하면 직접 되돌려 주세요."
 
-    # 저장과 시험
+    # 결과
     def kept_events(self) -> list[dict[str, Any]]:
-        return [ev for ev in self.s.events if not ev.get("discard") and (ev.get("step") or ev.get("kind") == "nav")]
+        first_nav = next((ev for ev in self.s.events if ev.get("kind") == "nav"), None)
+        events = [ev for ev in self.s.events if not ev.get("discard") and ev.get("step")]
+        if first_nav is not None:
+            events.insert(0, first_nav)
+        return events
+
+    def builder(self) -> recording.Builder:
+        return recording.build(self.kept_events(), self.system)
+
+    def step_views(self) -> list[dict[str, Any]]:
+        b = self.builder()
+        views = [{"name": st["name"], "actions": []} for st in self.steps]
+        index = {st["name"]: v for st, v in zip(self.steps, views)}
+        for a in b.actions:
+            v = index.get(a.get("step") or "")
+            if v is not None:
+                v["actions"].append(action_text(a, b.selectors))
+        return views
 
     def save(self) -> dict[str, Any]:
         events = self.kept_events()
-        first_nav = next((ev for ev in self.s.events if ev.get("kind") == "nav"), None)
-        if first_nav and first_nav not in events:
-            events.insert(0, first_nav)
-        # 단계 밖의 화면 이동(되돌리기 등)은 시작 주소 말고는 넣지 않는다
-        events = [ev for ev in events if ev.get("kind") != "nav" or ev.get("step") or ev is first_nav]
         b = recording.build(events, self.system)
-        res = codegen.write_task(b, self.out_dir, mode="guide", task_name=self.task_name, template=self.template,
-                                 events=events)
+        return codegen.write_task(b, self.out_dir, mode="guide", task_name=self.task_name, template=self.template,
+                                  events=events)
+
+
+def action_text(a: dict[str, Any], selectors: dict[str, Any]) -> str:
+    """조작 하나를 사람이 읽는 글로."""
+    fp = (selectors.get(a.get("key") or "") or {}).get("fingerprint") or {}
+    text = "" if fp.get("tag") in ("select", "textarea") else fp.get("text")  # 선택 상자의 글자는 옵션 전체라 이름으로 안 씀
+    name = fp.get("label") or text or fp.get("placeholder") or fp.get("name") or (a.get("key") or "").rsplit(".", 1)[-1]
+    do = a["do"]
+    if do == "fill":
+        val = {"password": "(비밀번호)", "user": "(로그인 ID)"}.get(a.get("secret") or "", f"'{a.get('value') or ''}'")
+        return f"입력: {name} <- {val}"
+    if do == "select":
+        return f"선택: {name} <- '{a.get('label') or a.get('value') or ''}'"
+    if do == "goto":
+        return f"주소 이동: {a.get('url')}"
+    if do == "expect":
+        return f"화면 확인: '{a.get('text') or a.get('url') or ''}'"
+    extra = " -> 다음 화면" if a.get("url_after") else ""
+    return f"{_VERB.get(do, do)}: {name}{extra}"
+
+
+def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, timeout: int = 600) -> dict[str, Any]:
+    """저장한 과제를 새 브라우저로 처음부터 실행한다. 시험용 비밀 값은 임시 파일에만 두고 바로 지운다."""
+    out_dir = Path(out_dir)
+    sample = json.loads((out_dir / "input.sample.json").read_text(encoding="utf-8"))
+    if secrets:
+        sample["secrets"] = secrets
+    out = out_dir / ".studio" / "test_output.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists():
+        out.unlink()
+    sample["artifacts_dir"] = str(out_dir / ".studio" / "artifacts")
+    fd, tmp = tempfile.mkstemp(suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(sample, f, ensure_ascii=False)
+        subprocess.run([sys.executable, "-m", "a360kit.runner", "--script", str(out_dir / "main.py"),
+                        "--input", tmp, "--output", str(out)], timeout=timeout, capture_output=True)
+    finally:
+        os.remove(tmp)
+    if not out.exists():
+        return {"status": "error", "error": {"message": "실행 결과 파일이 만들어지지 않았습니다"}, "steps": []}
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+# ---- 명령 창용 ------------------------------------------------------------------
+class Guide:
+    def __init__(self, session: Any, brain: Brain, console: Any, out_dir: Path, *, system: str | None = None,
+                 task_name: str | None = None, template: Path | None = None):
+        self.w = Workshop(session, brain, out_dir, system=system, task_name=task_name, template=template)
+        self.s, self.brain, self.c, self.out_dir = session, brain, console, Path(out_dir)
+
+    @property
+    def steps(self) -> list[dict[str, Any]]:
+        return self.w.steps
+
+    def show_list(self, all_: bool = False) -> None:
+        els = self.w.elements()
+        self.c.say(f"지금 화면: {self.s.title()} ({self.s.page.url})")
+        for e in els if all_ else els[:80]:
+            self.c.say("  " + describe(e))
+        if not all_ and len(els) > 80:
+            self.c.say(f"  ... {len(els) - 80}개 더 있음 ('목록 전체')")
+
+    def _yes(self, prompt: str) -> bool:
+        return self.c.ask(prompt).strip().lower() not in ("n", "no", "아니", "아니오", "x")
+
+    def handle(self, line: str) -> bool:
+        cmd = line.strip()
+        if not cmd:
+            return True
+        word = cmd.split()[0]
+        if word in ("끝", "종료", "quit", "exit"):
+            self.save()
+            return False
+        if word in ("도움", "help", "?"):
+            self.c.say(HELP)
+        elif word in ("목록", "ls"):
+            self.show_list(all_="전체" in cmd)
+        elif word in ("저장", "save"):
+            self.save()
+        elif word in ("시험", "test"):
+            self.save()
+            self.test_run()
+        elif word in ("취소", "undo"):
+            self.c.say(self.w.undo())
+        elif word == "직접":
+            self.c.say("브라우저에서 직접 조작하세요. 다 했으면 여기서 Enter를 누르세요.")
+            self.w.manual_begin()
+            self.c.ask("")
+            self._confirm(self.c.ask("이 단계의 이름: ").strip() or "직접 조작")
+        else:
+            self._instruct(cmd)
+        return True
+
+    def _instruct(self, cmd: str) -> None:
+        direct = parse_direct(cmd)
+        if direct is not None:
+            if not direct:
+                self.c.say("명령 형식이 맞지 않습니다. '도움'을 입력해 보세요.")
+                return
+            plan = self.w.plan_direct(direct, cmd)
+        else:
+            try:
+                plan = self.w.plan_llm(cmd)
+            except (NoLLM, LLMFailed) as exc:
+                self.c.say(f"{exc}\n직접 명령(클릭 3 등)은 LLM 없이도 됩니다. 연결 점검: python -m a360studio llm-check")
+                return
+            except (ValueError, json.JSONDecodeError) as exc:
+                self.c.say(f"LLM 답을 이해하지 못했습니다: {exc}. 다시 말해 보거나 직접 명령을 쓰세요.")
+                return
+            if plan["say"]:
+                self.c.say(f"LLM: {plan['say']}")
+            if not plan["actions"]:
+                return
+        self.c.say("할 일:\n" + "\n".join(f"  {i}. {d}" for i, d in enumerate(plan["desc"], 1)))
+        if direct is None and not self._yes("실행할까요? [Enter=예 / n=아니오] "):
+            return
+        values = {str(n["i"]): self.c.ask(n["label"] + ": ", secret=n["secret"]) for n in plan["needs"]}
+        res = self.w.run(plan, values)
+        if not res["ok"]:
+            self.c.say(f"실행 중 문제: {res['error']}\n화면을 되돌렸습니다.")
+            return
+        self._confirm(None)
+
+    def _confirm(self, name: str | None) -> None:
+        self.c.say(f"지금 화면: {self.s.title()} ({self.s.page.url})")
+        ok = self._yes("이 단계가 맞나요? [Enter=맞음, 단계에 넣기 / n=아니오, 버리고 되돌리기] ")
+        self.c.say(self.w.confirm(ok, name))
+
+    def save(self) -> dict[str, Any]:
+        res = self.w.save()
         self.c.say(f"과제 폴더를 만들었습니다: {res['dir']} (단계 {len(self.steps)}개, 조작 {res['actions']}개, 셀렉터 {res['selectors']}개)")
         for t in res["todos"]:
             self.c.say(f"  확인 필요: {t}")
         return res
 
-    def test_run(self) -> dict[str, Any] | None:
+    def test_run(self) -> dict[str, Any]:
         sample = json.loads((self.out_dir / "input.sample.json").read_text(encoding="utf-8"))
+        secrets = {}
         for sysname, cred in (sample.get("secrets") or {}).items():
-            for field in cred:
-                cred[field] = self.c.ask(f"시험용 {sysname} {field} (저장하지 않음): ", secret=(field == "password"))
-        fd, tmp = tempfile.mkstemp(suffix=".json")
-        out = self.out_dir / ".studio" / "test_output.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        sample["artifacts_dir"] = str(self.out_dir / ".studio" / "artifacts")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(sample, f, ensure_ascii=False)
-            self.c.say("새 브라우저로 처음부터 실행합니다...")
-            subprocess.run([sys.executable, "-m", "a360kit.runner", "--script", str(self.out_dir / "main.py"),
-                            "--input", tmp, "--output", str(out)], timeout=600)
-        finally:
-            os.remove(tmp)  # 시험용 비밀 값이 든 파일은 바로 지운다
-        res = json.loads(out.read_text(encoding="utf-8"))
+            secrets[sysname] = {f: self.c.ask(f"시험용 {sysname} {f} (저장하지 않음): ", secret=(f == "password")) for f in cred}
+        self.c.say("새 브라우저로 처음부터 실행합니다...")
+        res = test_run(self.out_dir, secrets or None)
         for st in res.get("steps", []):
             self.c.say(f"  {'성공' if st['status'] == 'success' else '실패'}: {st['name']}" + (f" - {st.get('error')}" if st.get("error") else ""))
         self.c.say("시험 결과: " + ("성공" if res.get("status") == "success" else "실패. 위에서 실패한 단계를 확인하세요"))

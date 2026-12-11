@@ -1,5 +1,9 @@
 """명령줄 진입점.
 
+    python -m a360studio                 앱 창 열기 (보통은 이것만 쓴다)
+    python -m a360studio shortcut        바탕화면에 'A360 스튜디오' 아이콘 만들기
+아래는 앱 없이 명령 창에서 쓰는 방식 (자동화, 시험용):
+
     python -m a360studio record --url 시작주소 --system ERP -o 과제폴더
     python -m a360studio guide  --url 시작주소 --system ERP -o 과제폴더          (LLM은 자동 연결)
     python -m a360studio llm-check                                          (LLM 연결 점검)
@@ -66,8 +70,16 @@ def _report(res: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="a360studio", description="새 과제 개발 도구")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    p = argparse.ArgumentParser(prog="a360studio", description="새 과제 개발 도구 (명령 없이 실행하면 앱 창이 열린다)")
+    sub = p.add_subparsers(dest="cmd")
+    sp = sub.add_parser("app", help="앱 창 열기 (기본)")
+    sp.add_argument("--port", type=int, default=8765)
+    sp.add_argument("--no-window", action="store_true", help="창을 열지 않고 주소만 보여 줌")
+    sp.add_argument("--channel", help="업무 화면 브라우저: msedge 또는 chrome")
+    sp.set_defaults(fn=lambda a: __import__("a360studio.server", fromlist=["run_app"]).run_app(
+        a.port, window=not a.no_window, channel=a.channel))
+    sp = sub.add_parser("shortcut", help="바탕화면에 아이콘 만들기 (Windows)")
+    sp.set_defaults(fn=lambda a: __import__("a360studio.server", fromlist=["make_shortcut"]).make_shortcut())
     for name, fn in (("record", _record), ("guide", _guide)):
         sp = sub.add_parser(name)
         sp.add_argument("--url", required=True, help="시작 주소")
@@ -89,4 +101,6 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--name")
     sp.set_defaults(fn=_rebuild)
     a = p.parse_args(argv)
+    if a.cmd is None:
+        a = p.parse_args(["app", *(argv or [])])
     return a.fn(a)

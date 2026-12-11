@@ -267,10 +267,10 @@ def candidates(cfg: dict[str, Any]) -> list[tuple[str, Callable[[], Brain]]]:
 class AutoBrain:
     """찾은 순서대로 써 보고, 실패하면 다음 것으로 넘어간다. 한 번 된 것은 계속 쓴다. 모두 안 되면 붙여 넣기."""
 
-    def __init__(self, cfg: dict[str, Any], console: Any, folder: Path):
+    def __init__(self, cfg: dict[str, Any], console: Any, folder: Path, fallback: Brain | None = None):
         self.console = console
         self.queue = candidates(cfg)
-        self.fallback = PasteBrain(console, folder)
+        self.fallback = fallback or PasteBrain(console, folder)
         self.current: Brain | None = None
         self.label = "자동 (" + (", ".join(n for n, _ in self.queue) or "찾은 것 없음") + " -> 붙여 넣기)"
 
@@ -296,11 +296,12 @@ class AutoBrain:
             return self.ask(system, prompt)
 
 
-def load(spec: str | None, console: Any, folder: Path) -> Brain:
+def load(spec: str | None, console: Any, folder: Path, paste: Brain | None = None) -> Brain:
+    """paste: 붙여 넣기 방식 대신 쓸 것 (앱에서는 화면으로 묻는다)."""
     cfg, _ = load_config()
     spec = (spec or cfg.get("llm") or "auto").strip()
     if spec == "auto":
-        return AutoBrain(cfg, console, folder)
+        return AutoBrain(cfg, console, folder, fallback=paste)
     if spec == "api":
         return ApiBrain(cfg.get("api"))
     if spec == "claude":
@@ -308,7 +309,7 @@ def load(spec: str | None, console: Any, folder: Path) -> Brain:
     if spec == "opencode":
         return OpenCodeBrain(cfg.get("opencode"))
     if spec == "paste":
-        return PasteBrain(console, folder)
+        return paste or PasteBrain(console, folder)
     if spec == "none":
         return NoBrain()
     if ":" in spec:
@@ -321,7 +322,7 @@ def load(spec: str | None, console: Any, folder: Path) -> Brain:
 CHECK_SYSTEM = '연결 점검입니다. 반드시 JSON 하나로만 답하세요: {"ok": true}'
 
 
-def check(only: str | None = None, say: Callable[[str], None] = print) -> int:
+def check(only: str | None = None, say: Callable[[str], None] = print, results: list | None = None) -> int:
     """찾은 연결 방식마다 짧은 질문을 보내 본다. 되는 것이 하나라도 있으면 0."""
     cfg, path = load_config()
     say(f"설정 파일: {path if path else '없음 (자동 찾기만 사용)'}")
@@ -342,8 +343,12 @@ def check(only: str | None = None, say: Callable[[str], None] = print) -> int:
             good = '"ok"' in ans.replace(" ", "")
             say(f"[{name}] {'연결됨' if good else '답은 왔지만 JSON 형식이 아님'}: {ans.strip()[:120]}")
             ok_any = ok_any or good
+            if results is not None:
+                results.append({"name": name, "ok": good, "detail": ans.strip()[:200]})
         except Exception as exc:
             say(f"[{name}] 실패: {exc}")
+            if results is not None:
+                results.append({"name": name, "ok": False, "detail": str(exc)[:300]})
     if not ok_any:
         say("자동으로 연결되는 LLM이 없습니다. guide는 붙여 넣기 방식으로 동작합니다.")
         say("직접 연결하려면 studio/studio.config.example.json을 복사해 studio.config.json으로 고쳐 주세요.")

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>A360 스튜디오</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark">A</span><b>A360 스튜디오</b><span class="ver">__VERSION__</span></div>
+  <div class="proj" id="projName"></div>
+  <div class="top-right">
+    <span class="badge" id="llmBadge" title="LLM 연결">LLM 확인 전</span>
+    <button class="ghost" id="btnSettings">LLM 설정</button>
+    <button class="ghost" id="btnNew" hidden>새 과제</button>
+  </div>
+</header>
+
+<div class="busy" id="busy" hidden><span class="spin"></span><span id="busyText"></span></div>
+
+<!-- 시작 화면 -->
+<main id="viewHome" class="view">
+  <section class="hero">
+    <h1>새 과제 만들기</h1>
+    <p>업무 화면을 한 번 보여 주거나 말로 설명하면, A360에서 돌릴 수 있는 Python 과제 코드가 만들어집니다.</p>
+  </section>
+  <section class="home-grid">
+    <form class="card" id="startForm" autocomplete="off">
+      <label>과제 이름<input name="name" placeholder="예: 월말 청구서 다운로드" required></label>
+      <label>시작 주소<input name="url" placeholder="https://..." required></label>
+      <label>시스템 이름 <small>셀렉터 이름 맨 앞에 붙습니다. 영어로 (예: ERP)</small><input name="system" placeholder="ERP" pattern="[A-Za-z][A-Za-z0-9_\-]*"></label>
+      <label>저장할 폴더 <small>비우면 내 문서 아래 a360studio 폴더</small><input name="out" placeholder="C:\a360studio\과제이름"></label>
+      <div class="modes">
+        <button type="submit" class="mode" data-mode="record">
+          <span class="mode-ico">●</span><b>시연 녹화로 만들기</b><span>브라우저에서 업무를 한 번 해 보이면 그대로 기록합니다</span>
+        </button>
+        <button type="submit" class="mode" data-mode="guide">
+          <span class="mode-ico">✎</span><b>말로 지시해서 만들기</b><span>"로그인해줘"처럼 쓰면 한 단계씩 실행하고 확인합니다</span>
+        </button>
+      </div>
+    </form>
+    <aside class="card soft">
+      <h3>이렇게 만들어집니다</h3>
+      <ol class="how">
+        <li>업무 화면용 브라우저가 따로 열립니다.</li>
+        <li>클릭, 입력, 선택이 단계별로 기록됩니다. 말로 지시할 때는 단계마다 맞는지 물어봅니다.</li>
+        <li>비밀번호는 저장하지 않고 A360 Credential Vault에서 받도록 바뀝니다.</li>
+        <li>'코드 만들기'를 누르면 과제 폴더(main.py, 셀렉터)가 생기고, 바로 시험 실행할 수 있습니다.</li>
+      </ol>
+    </aside>
+  </section>
+</main>
+
+<!-- 작업 화면 -->
+<main id="viewWork" class="view work" hidden>
+  <section class="col steps">
+    <div class="col-head"><h2 id="stepsTitle">만든 단계</h2><button class="ghost sm" id="btnUndo" title="마지막 단계 빼기">마지막 단계 빼기</button></div>
+    <ol id="stepList" class="step-list"></ol>
+    <div class="empty" id="stepsEmpty">아직 단계가 없습니다.</div>
+  </section>
+
+  <section class="col center">
+    <!-- 녹화 -->
+    <div id="panelRecord" class="card" hidden>
+      <div class="rec"><span class="dot"></span>녹화 중</div>
+      <p>열린 브라우저에서 업무를 평소처럼 한 번 해 보이세요. 클릭, 글자 입력, 선택 상자, Enter가 왼쪽 목록에 바로 쌓입니다.</p>
+      <p class="muted">비밀번호 칸의 값은 기록하지 않습니다.</p>
+      <button class="primary big" id="btnRecDone">녹화 끝내고 코드 만들기</button>
+    </div>
+
+    <!-- 말로 지시 -->
+    <div id="panelGuide" hidden>
+      <form class="ask" id="askForm" autocomplete="off">
+        <textarea id="askText" rows="2" placeholder="무엇을 할까요? 예: 아이디 칸에 입력하고 로그인해줘 / 이번 달로 조회해줘"></textarea>
+        <button class="primary" id="btnAsk">보내기</button>
+      </form>
+      <div class="hint">LLM 없이 하려면 오른쪽 '화면 요소'에서 고르거나, 브라우저에서 직접 한 뒤 <button class="link" id="btnManual">직접 조작을 단계로 넣기</button></div>
+
+      <div id="cardPlan" class="card plan" hidden>
+        <h3>이렇게 할게요</h3>
+        <p class="say" id="planSay"></p>
+        <ol id="planList"></ol>
+        <div id="planNeeds"></div>
+        <div class="row"><button class="primary" id="btnRun">실행</button><button class="ghost" id="btnCancelPlan">취소</button></div>
+      </div>
+
+      <div id="cardConfirm" class="card confirm" hidden>
+        <h3>이 단계가 맞나요?</h3>
+        <p class="muted">오른쪽 화면과 실제 브라우저를 보고 정해 주세요.</p>
+        <label>단계 이름<input id="stepName"></label>
+        <div class="row"><button class="primary" id="btnYes">맞아요, 단계에 넣기</button><button class="danger" id="btnNo">아니요, 버리고 되돌리기</button></div>
+      </div>
+
+      <div id="cardManual" class="card confirm" hidden>
+        <h3>브라우저에서 직접 조작하세요</h3>
+        <p class="muted">다 했으면 단계 이름을 적고 넣어 주세요.</p>
+        <label>단계 이름<input id="manualName" value="직접 조작"></label>
+        <div class="row"><button class="primary" id="btnManualYes">이 조작을 단계로 넣기</button><button class="ghost" id="btnManualNo">취소</button></div>
+      </div>
+
+      <div id="cardPaste" class="card" hidden>
+        <h3>LLM 채팅창에 물어봐 주세요</h3>
+        <p class="muted">자동으로 연결된 LLM이 없습니다. 아래 질문을 복사해 사내 LLM 채팅창에 붙여 넣고, 받은 답을 그대로 붙여 넣어 주세요.</p>
+        <textarea id="pasteQ" rows="7" readonly></textarea>
+        <button class="ghost sm" id="btnCopyQ">질문 복사</button>
+        <textarea id="pasteA" rows="4" placeholder='LLM의 답 (예: {"say": "...", "actions": [...]})'></textarea>
+        <div class="row"><button class="primary" id="btnPasteSend">답 보내기</button><button class="ghost" id="btnPasteCancel">취소</button></div>
+      </div>
+    </div>
+
+    <div class="bottom-bar" id="workBar">
+      <button class="primary" id="btnSave">코드 만들기</button>
+      <span class="muted" id="saveHint">지금까지 쌓은 단계로 과제 폴더를 만듭니다</span>
+    </div>
+  </section>
+
+  <section class="col side">
+    <div class="col-head"><h2>지금 화면</h2><button class="ghost sm" id="btnShot">새로 보기</button></div>
+    <div class="screen"><img id="shot" alt=""><div class="screen-meta"><b id="scrTitle"></b><span id="scrUrl"></span></div></div>
+    <div class="col-head"><h2>화면 요소</h2><button class="ghost sm" id="btnEls">불러오기</button></div>
+    <input id="elFilter" class="filter" placeholder="찾기 (예: 로그인, 조회)">
+    <ul id="elList" class="el-list"></ul>
+  </section>
+</main>
+
+<!-- 결과 화면 -->
+<main id="viewResult" class="view result" hidden>
+  <section class="col">
+    <div class="col-head"><h2>만들어진 과제</h2><button class="ghost sm" id="btnFolder">폴더 열기</button></div>
+    <p class="path" id="resDir"></p>
+    <ul class="todos" id="resTodos"></ul>
+    <div class="tabs" id="fileTabs"></div>
+    <pre class="code" id="fileView"></pre>
+  </section>
+  <section class="col side">
+    <div class="card">
+      <h3>시험 실행</h3>
+      <p class="muted">새 브라우저로 처음부터 실행해 봅니다. 시험용 계정은 저장하지 않습니다.</p>
+      <div id="testSecrets"></div>
+      <button class="primary" id="btnTest">시험 실행</button>
+      <ul class="test-list" id="testList"></ul>
+    </div>
+    <div class="card soft">
+      <h3>A360에서 돌리기</h3>
+      <p>PyRunner의 <b>Python 파일 실행</b> 액션에서 .py 파일 경로를 이 폴더의 <code>pyrunner_run.py</code>로 지정합니다.
+        입력 사전의 키는 input.sample.json의 inputs와 같게, 자격 증명 이름은 <code id="sysName"></code>로 넣습니다.</p>
+    </div>
+    <button class="ghost" id="btnBackWork">단계 화면으로 돌아가기</button>
+  </section>
+</main>
+
+<!-- LLM 설정 -->
+<dialog id="dlgSettings">
+  <form method="dialog" class="settings" id="settingsForm">
+    <h2>LLM 연결</h2>
+    <p class="muted">비워 두면 자동으로 찾습니다: 사내 LLM API -> 이 PC의 Claude Code -> opencode -> 채팅창 붙여 넣기. 자동으로 안 될 때만 채우세요.</p>
+    <div class="found" id="foundLine"></div>
+    <fieldset><legend>사내 LLM API (OpenAI 호환)</legend>
+      <label>주소<input name="api.base_url" placeholder="https://llm.example.internal/v1"></label>
+      <label>모델 이름<input name="api.model"></label>
+      <label>토큰이 든 환경 변수 이름 <small>토큰 값은 저장하지 않습니다</small><input name="api.api_key_env" placeholder="A360KIT_LLM_API_KEY"></label>
+    </fieldset>
+    <fieldset><legend>Claude Code</legend>
+      <label>실행 파일 위치 <small>비우면 자동</small><input name="claude.cmd" placeholder="claude"></label>
+      <label>모델 <small>비우면 Claude Code 기본값</small><input name="claude.model"></label>
+    </fieldset>
+    <fieldset><legend>opencode</legend>
+      <label>실행 파일 위치 <small>비우면 자동</small><input name="opencode.cmd" placeholder="opencode"></label>
+      <label>모델 <small>provider/model, 비우면 opencode 기본값</small><input name="opencode.model"></label>
+    </fieldset>
+    <label>쓸 방식<select name="llm">
+      <option value="auto">자동 (위 순서)</option><option value="api">사내 LLM API만</option>
+      <option value="claude">Claude Code만</option><option value="opencode">opencode만</option>
+      <option value="paste">채팅창 붙여 넣기</option><option value="none">LLM 쓰지 않기</option></select></label>
+    <div class="check" id="checkOut"></div>
+    <div class="row">
+      <button type="button" class="primary" id="btnCfgSave">저장하고 연결 시험</button>
+      <button type="button" class="ghost" id="btnCfgCheck">연결 시험만</button>
+      <button value="close" class="ghost">닫기</button>
+    </div>
+    <p class="muted small" id="cfgPath"></p>
+  </form>
+</dialog>
+
+<div class="toasts" id="toasts"></div>
+<script>window.STUDIO_TOKEN = "__TOKEN__";</script>
+<script src="app.js"></script>
+</body>
+</html>
