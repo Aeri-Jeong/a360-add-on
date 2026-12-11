@@ -14,7 +14,7 @@
 | 폴더 | 주인 | 회사 안 Claude가 할 일 |
 | --- | --- | --- |
 | `inhouse/` | 회사 안 Claude | 회사 전용 코드, 설정, 과제, 메모를 모두 여기에 둔다. 공개 저장소에 올라가지 않는다 (`.gitignore`) |
-| 그 밖의 모든 폴더와 파일 (`a360kit/`, `converter/`, `launcher/`, `selector-store/`, `task-template/`, `samples/`, `handoff/`, `.claude/`, `README.md`, `CLAUDE.md`, `VERSION`) | 바깥 Claude | **직접 고치지 않는다.** 읽고, 복사해서 `inhouse/` 안에서 쓰거나, 바꿔야 할 점을 메모에 적는다 |
+| 그 밖의 모든 폴더와 파일 (`a360kit/`, `converter/`, `studio/`, `launcher/`, `selector-store/`, `task-template/`, `samples/`, `handoff/`, `.claude/`, `README.md`, `CLAUDE.md`, `VERSION`) | 바깥 Claude | **직접 고치지 않는다.** 읽고, 복사해서 `inhouse/` 안에서 쓰거나, 바꿔야 할 점을 메모에 적는다 |
 
 - 새 과제를 만들 때는 `task-template/`을 `inhouse/tasks/<과제이름>/`으로 복사해서 시작한다.
 - 공통 코드를 꼭 고쳐야만 일이 진행될 때(임시 수정, 핫픽스):

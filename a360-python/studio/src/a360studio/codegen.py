@@ -1,0 +1,159 @@
+"""조작 목록 -> 과제 폴더 (main.py, selectors.json, input.sample.json, recording.json + 과제 템플릿)."""
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from . import __version__
+from .recording import Builder, screen_of, slug
+
+TEMPLATE_DIR = Path(__file__).resolve().parents[3] / "task-template"  # 저장소 안에서 실행할 때
+
+
+def _url_part(url: str, prev_url: str | None) -> str:
+    """page.expect(url=...)에 넣을 부분. 주소 전체 대신 경로만 써서 서버 주소가 바뀌어도 맞게 한다."""
+    u = urlparse(url)
+    part = u.path or "/"
+    if prev_url and urlparse(prev_url).path == u.path and u.query:
+        part += "?" + u.query
+    return part
+
+
+def _input_name(key: str, used: dict[str, int]) -> str:
+    base = slug(key.rsplit(".", 1)[-1].replace("-", "_"), "value")
+    n = used.get(base, 0) + 1
+    used[base] = n
+    return base if n == 1 else f"{base}_{n}"
+
+
+def render(b: Builder, *, mode: str, task_name: str) -> tuple[str, dict[str, Any], list[str]]:
+    """main.py 본문, 입력 예시(inputs), 사람이 확인할 것 목록."""
+    sys_name = next(iter(b.selectors), "SYSTEM.x.y").split(".")[0] if b.selectors else "SYSTEM"
+    lines: list[str] = []
+    todos: list[str] = list(dict.fromkeys(b.warnings))
+    inputs: dict[str, Any] = {}
+    used_names: dict[str, int] = {}
+    uses_secret = any(a.get("secret") for a in b.actions)
+
+    def emit(s: str = "", d: int = 2) -> None:
+        lines.append("    " * d + s if s else "")
+
+    groups: list[tuple[str, list[dict[str, Any]]]] = []
+    cur_url = b.start_url or ""
+    for a in b.actions:
+        name = a.get("step") or f"{screen_of(a.get('screen_url') or cur_url)} 화면"
+        if not groups or groups[-1][0] != name:
+            groups.append((name, []))
+        groups[-1][1].append(a)
+        if a.get("url_after"):
+            cur_url = a["url_after"]
+        elif a.get("do") == "goto":
+            cur_url = a["url"]
+
+    emit('with step("브라우저 열기"):', 1)
+    emit("page = web.open(ctx, START_URL, selectors=selectors)", 2)
+    cur_url = b.start_url or ""
+    for n, (name, acts) in enumerate(groups, 1):
+        emit("", 1)
+        emit(f"with step({f'{n}. {name}'!r}):", 1)
+        for a in acts:
+            do, key = a["do"], a.get("key")
+            if a.get("frame_url"):
+                emit(f"# TODO(studio): 이 요소는 iframe({a['frame_url']}) 안에 있다. a360kit Page는 아직 iframe을 직접 다루지 않는다")
+                todos.append(f"iframe 안 요소: {key}")
+            if do == "click":
+                emit(f"page.click({key!r}{', critical=True' if a.get('critical') else ''})")
+            elif do == "fill":
+                if a.get("secret"):
+                    emit(f"page.fill({key!r}, ctx.secret({sys_name!r}).{a['secret']})")
+                else:
+                    nm = _input_name(key, used_names)
+                    inputs[nm] = a.get("value") or ""
+                    emit(f"page.fill({key!r}, inputs[{nm!r}])")
+            elif do == "select":
+                nm = _input_name(key, used_names)
+                inputs[nm] = a.get("label") or a.get("value") or ""
+                emit(f"page.locate({key!r}).select_option(label=inputs[{nm!r}])")
+            elif do == "press":
+                emit(f"page.locate({key!r}).press({a.get('value', 'Enter')!r})")
+            elif do == "goto":
+                emit(f"page.goto({a['url']!r})")
+                emit(f"page.expect(url={_url_part(a['url'], cur_url)!r})")
+                cur_url = a["url"]
+            elif do == "expect":
+                args = []
+                if a.get("url"):
+                    args.append(f"url={a['url']!r}")
+                if a.get("text"):
+                    args.append(f"text={a['text']!r}")
+                if args:
+                    emit(f"page.expect({', '.join(args)})")
+            if a.get("url_after") and a["url_after"].split("#")[0] != cur_url.split("#")[0]:
+                emit(f"page.expect(url={_url_part(a['url_after'], cur_url)!r})  # 기대한 화면으로 넘어갔는지")
+                cur_url = a["url_after"]
+    if not b.actions:
+        todos.append("녹화된 조작이 없습니다")
+    emit("", 1)
+    emit('return {"status": "done"}', 1)
+
+    head = [f'"""{task_name}: {"화면 시연 녹화로" if mode == "record" else "말로 지시하며 한 단계씩 실행해서"} 만든 과제 (a360studio {__version__}).',
+            "",
+            "검토 포인트",
+            "- 입력값은 inputs로 받는다. 녹화 때 넣은 예시 값은 input.sample.json에 있다 (코드에는 넣지 않음).",
+            f"- 로그인 ID와 비밀번호는 저장하지 않는다. A360 Credential Vault -> PyRunner 입력 -> ctx.secret({sys_name!r})로 받는다." if uses_secret else "- 비밀번호 입력이 없었다.",
+            "- 화면이 바뀌는 조작 뒤에는 page.expect(url=...)를 넣었다. 화면 글자 확인(text=...)을 더하면 더 안전하다.",
+            "- '# TODO(studio)' 표시가 있으면 사람이 확인해야 한다.",
+            '"""',
+            "from pathlib import Path",
+            "",
+            "from a360kit import step, task, web",
+            "from a360kit.selectors import FileSelectorProvider",
+            "",
+            f"START_URL = {(b.start_url or 'about:blank')!r}",
+            "",
+            "",
+            "@task",
+            "def run(ctx, inputs):",
+            '    selectors = FileSelectorProvider(Path(__file__).with_name("selectors.json"))']
+    return "\n".join(head + lines) + "\n", inputs, todos
+
+
+def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: str | None = None,
+               template: Path | None = None, events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    out_dir = Path(out_dir)
+    task_name = task_name or out_dir.name
+    tpl = Path(template) if template else TEMPLATE_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if tpl.is_dir():
+        for item in tpl.iterdir():
+            if item.name in ("main.py", "__pycache__") or (out_dir / item.name).exists():
+                continue
+            if item.is_dir():
+                shutil.copytree(item, out_dir / item.name, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                shutil.copy2(item, out_dir / item.name)
+    src, inputs, todos = render(b, mode=mode, task_name=task_name)
+    (out_dir / "main.py").write_text(src, encoding="utf-8")
+    (out_dir / "selectors.json").write_text(json.dumps(b.selectors, ensure_ascii=False, indent=2), encoding="utf-8")
+    sys_name = next(iter(b.selectors)).split(".")[0] if b.selectors else "SYSTEM"
+    old_path = out_dir / "input.sample.json"
+    if old_path.exists():  # 다시 만들 때 사람이 채워 둔 예시 값은 살린다
+        try:
+            old = json.loads(old_path.read_text(encoding="utf-8")).get("inputs") or {}
+            inputs = {k: (v if v not in ("", None) else old.get(k, v)) for k, v in inputs.items()}
+        except (OSError, ValueError):
+            pass
+    sample = {"task": task_name, "inputs": inputs}
+    if any(a.get("secret") for a in b.actions):
+        sample["secrets"] = {sys_name: {"user": "", "password": ""}}  # 값은 비워 둔다. 시험 때만 채우고 저장하지 말 것
+    (out_dir / "input.sample.json").write_text(json.dumps(sample, ensure_ascii=False, indent=2), encoding="utf-8")
+    if events is not None:
+        # 입력값(로그인 ID 포함)은 남기지 않는다. 예시 값은 input.sample.json에만 있다
+        safe = [{k: v for k, v in ev.items() if not (k == "value" and ev.get("kind") == "input")} for ev in events]
+        (out_dir / "recording.json").write_text(json.dumps({"mode": mode, "events": safe}, ensure_ascii=False, indent=2),
+                                                encoding="utf-8")
+    return {"dir": str(out_dir), "actions": len(b.actions), "selectors": len(b.selectors), "inputs": list(inputs),
+            "todos": todos}
