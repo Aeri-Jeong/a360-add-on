@@ -133,3 +133,16 @@ legend { font-weight: 700; padding: 0 6px; }
   .work .side { grid-column: 1 / -1; }
   .home-grid, .result { grid-template-columns: 1fr; height: auto; }
 }
+
+.proposal { border-color: #bcd0f7; box-shadow: 0 0 0 3px var(--accent-soft); display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.proposal h3 { margin: 0; }
+.qs, .errs, .warns { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; }
+.qs { color: var(--accent); }
+.errs { color: var(--bad); }
+.warns { color: var(--warn); }
+.code .add { color: #8fe3a6; }
+.code .del { color: #ff9b9b; }
+.code .hunk { color: #8aa4ff; }
+.test-list li.run { background: var(--accent-soft); color: var(--accent); }
+#btnRepair { margin-top: 10px; width: 100%; }
+#cardDraft textarea { margin-bottom: 10px; }

@@ -111,3 +111,24 @@ def test_example_config_copied_as_is_changes_nothing(clean_env, monkeypatch):
     names = [n for n, _ in brains.candidates(cfg)]
     assert "api" not in names  # 빈 칸이면 API로 잡지 않는다
     assert ("claude" in names) == bool(shutil.which("claude"))
+
+
+def test_inhouse_gateway_format(fake, clean_env, monkeypatch):
+    """사내 게이트웨이 형식: 헤더 x-dep-ticket 등, 본문 model+messages, 응답 모양 두 가지."""
+    fake.need_ticket = "tk-123"
+    monkeypatch.setenv("MY_TICKET", "tk-123")
+    cfg = {"url": fake.url + "/api/inhouse", "model": "gw-model", "key_env": "MY_TICKET", "system_name": "A360STUDIO",
+           "user_id": "u1", "user_type": "AD"}
+    b = brains.InhouseBrain(cfg)
+    assert b.ask("규칙", "질문") == ANSWER
+    req = fake.requests[-1]
+    h = {k.lower(): v for k, v in req["headers"].items()}
+    assert h["x-dep-ticket"] == "tk-123" and h["send-system-name"] == "A360STUDIO" and h["user-id"] == "u1" and h["user-type"] == "AD"
+    assert req["body"] == {"model": "gw-model", "messages": [{"role": "system", "content": "규칙"}, {"role": "user", "content": "질문"}]}
+    fake.inhouse_style = "nested"
+    assert b.ask("규칙", "질문") == ANSWER  # {"data": {"answer": ...}} 모양도 읽는다
+    monkeypatch.delenv("MY_TICKET")
+    with pytest.raises(brains.LLMFailed, match="MY_TICKET"):
+        brains.InhouseBrain(cfg).ask("규칙", "질문")  # 키가 없으면 어느 환경 변수를 채워야 하는지 알려 준다
+    # 자동 연결 순서의 맨 앞
+    assert [n for n, _ in brains.candidates({"inhouse": cfg})][0] == "inhouse"

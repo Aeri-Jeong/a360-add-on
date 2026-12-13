@@ -1,11 +1,12 @@
 """LLM 연결부. 사내 PC에 있는 것을 자동으로 찾아 연결하고, 안 될 때만 설정 파일로 직접 정한다.
 
     --llm auto      (기본) 아래 순서로 찾아서 처음 되는 것을 쓴다
-                      1. 사내 LLM API   설정 파일의 api 항목 또는 환경 변수 A360KIT_LLM_BASE_URL + A360KIT_LLM_MODEL이 있을 때
+                      0. 사내 LLM API (사내 형식)   설정의 inhouse 주소가 있을 때 (헤더 x-dep-ticket 등)
+                      1. 사내 LLM API (OpenAI 형식)  설정 파일의 api 항목 또는 환경 변수 A360KIT_LLM_BASE_URL + A360KIT_LLM_MODEL이 있을 때
                       2. Claude Code   PC에 claude 명령이 있을 때 (그 PC의 Claude Code 설정과 로그인을 그대로 씀)
                       3. opencode      PC에 opencode 명령이 있을 때 (그 PC의 opencode 설정을 그대로 씀)
                       4. 붙여 넣기      위가 모두 안 되면 질문을 보여 주고 사람이 채팅창 답을 붙여 넣음
-    --llm api | claude | opencode | paste | none    하나를 정해서 쓴다
+    --llm inhouse | api | claude | opencode | paste | none    하나를 정해서 쓴다
     --llm 모듈:클래스   사내 LLM API 형식이 OpenAI와 다를 때 직접 만든 클래스. ask(system, prompt) -> str 하나만 있으면 된다
 
 수동 설정 파일 (필요할 때만): studio.config.json (지금 폴더) 또는 사용자 폴더의 .a360studio.json,
@@ -81,6 +82,104 @@ class ApiBrain:
                 self.json_mode = False
                 return self.client.chat(prompt, system=system)
             raise LLMFailed(f"{type(exc).__name__}: {exc}") from exc
+
+
+# ---- 사내 LLM API (사내 게이트웨이 형식) -------------------------------------------
+INHOUSE_RESPONSE_KEYS = ("content", "answer", "response", "output", "text", "result", "message")
+
+
+class InhouseBrain:
+    """사내 LLM 게이트웨이 형식 (다른 사내 도구에서 본 형식. 실제 사내 형식인지는 사내에서 확인 필요).
+
+    적은 주소로 POST. 헤더: x-dep-ticket(키), send-system-name, user-id, user-type.
+    본문: {"model": ..., "messages": [{"role": "system"|"user", "content": ...}]}
+    응답: OpenAI 형식(choices[0].message.content)을 먼저 보고, 아니면 content/answer/result 같은 글자 항목을 찾는다.
+    키 값은 파일에 쓰지 않고 환경 변수 이름(key_env)만 적는다.
+    """
+
+    label = "사내 LLM API (사내 형식)"
+
+    def __init__(self, cfg: dict[str, Any] | None = None):
+        cfg = cfg or {}
+        self.url = cfg.get("url") or os.environ.get("A360STUDIO_INHOUSE_URL", "")
+        if not self.url:
+            raise NoLLM("사내 LLM API 주소가 없습니다 (LLM 설정의 '사내 형식' 주소)")
+        self.model = cfg.get("model") or os.environ.get("A360STUDIO_INHOUSE_MODEL", "")
+        key_env = cfg.get("key_env") or "A360STUDIO_INHOUSE_KEY"
+        self.key = os.environ.get(key_env, "")
+        self.key_env = key_env
+        self.headers = {"Content-Type": "application/json"}
+        if self.key:
+            self.headers["x-dep-ticket"] = self.key
+        for field, header in (("system_name", "send-system-name"), ("user_id", "user-id"), ("user_type", "user-type")):
+            val = cfg.get(field) or os.environ.get(f"A360STUDIO_INHOUSE_{field.upper()}", "")
+            if val:
+                self.headers[header] = str(val)
+        self.extra = cfg.get("extra_body") or {}
+        self.timeout = float(cfg.get("timeout", 120))
+
+    @staticmethod
+    def available(cfg: dict[str, Any] | None) -> bool:
+        return bool((cfg or {}).get("url") or os.environ.get("A360STUDIO_INHOUSE_URL"))
+
+    def ask(self, system: str, prompt: str) -> str:
+        import urllib.error
+        import urllib.request
+
+        body = {"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                **self.extra}
+        req = urllib.request.Request(self.url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                     headers=self.headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                raw = r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            hint = f" (키 환경 변수 {self.key_env}가 비어 있음)" if not self.key and exc.code in (401, 403) else ""
+            raise LLMFailed(f"사내 LLM API 오류 {exc.code}{hint}: {detail}") from exc
+        except Exception as exc:
+            raise LLMFailed(f"사내 LLM API에 연결하지 못했습니다: {type(exc).__name__}: {exc}") from exc
+        return self.parse(raw)
+
+    @staticmethod
+    def parse(raw: str) -> str:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return raw  # 글자만 돌려주는 API
+        found = _find_text(data)
+        if found is None:
+            keys = list(data)[:10] if isinstance(data, dict) else type(data).__name__
+            raise LLMFailed(f"사내 LLM 응답에서 답 글자를 찾지 못했습니다. 응답의 항목: {keys}")
+        return found
+
+
+def _find_text(data: Any, depth: int = 0) -> str | None:
+    if depth > 4:
+        return None
+    if isinstance(data, str):
+        return data
+    if isinstance(data, list):
+        return _find_text(data[0], depth + 1) if data else None
+    if not isinstance(data, dict):
+        return None
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices:
+        c = choices[0]
+        if isinstance(c, dict):
+            msg = c.get("message") or c.get("delta") or {}
+            if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                return msg["content"]
+            if isinstance(c.get("text"), str):
+                return c["text"]
+    for k in INHOUSE_RESPONSE_KEYS:
+        if k in data:
+            got = _find_text(data[k], depth + 1)
+            if got is not None:
+                return got
+    if "data" in data:
+        return _find_text(data["data"], depth + 1)
+    return None
 
 
 # ---- PC에 설치된 코딩 도우미 (Claude Code, opencode) -----------------------------
@@ -245,7 +344,7 @@ class ScriptedBrain:
 
 
 # ---- 자동 연결 ------------------------------------------------------------------
-NAMES = ("api", "claude", "opencode")
+NAMES = ("inhouse", "api", "claude", "opencode")
 
 
 def candidates(cfg: dict[str, Any]) -> list[tuple[str, Callable[[], Brain]]]:
@@ -255,7 +354,9 @@ def candidates(cfg: dict[str, Any]) -> list[tuple[str, Callable[[], Brain]]]:
         sub = cfg.get(name) or {}
         if sub.get("enabled") is False:
             continue
-        if name == "api" and ApiBrain.available(sub):
+        if name == "inhouse" and InhouseBrain.available(sub):
+            out.append(("inhouse", lambda sub=sub: InhouseBrain(sub)))
+        elif name == "api" and ApiBrain.available(sub):
             out.append(("api", lambda sub=sub: ApiBrain(sub)))
         elif name == "claude" and ClaudeCodeBrain.find(sub):
             out.append(("claude", lambda sub=sub: ClaudeCodeBrain(sub)))
@@ -302,6 +403,8 @@ def load(spec: str | None, console: Any, folder: Path, paste: Brain | None = Non
     spec = (spec or cfg.get("llm") or "auto").strip()
     if spec == "auto":
         return AutoBrain(cfg, console, folder, fallback=paste)
+    if spec == "inhouse":
+        return InhouseBrain(cfg.get("inhouse"))
     if spec == "api":
         return ApiBrain(cfg.get("api"))
     if spec == "claude":
@@ -329,7 +432,8 @@ def check(only: str | None = None, say: Callable[[str], None] = print, results: 
     found = {n for n, _ in candidates(cfg)}
     for n in NAMES:
         sub = cfg.get(n) or {}
-        where = {"api": lambda: (sub.get("base_url") or os.environ.get("A360KIT_LLM_BASE_URL") or "주소 설정 없음"),
+        where = {"inhouse": lambda: (sub.get("url") or os.environ.get("A360STUDIO_INHOUSE_URL") or "주소 설정 없음"),
+                 "api": lambda: (sub.get("base_url") or os.environ.get("A360KIT_LLM_BASE_URL") or "주소 설정 없음"),
                  "claude": lambda: ClaudeCodeBrain.find(sub) or "claude 명령 없음",
                  "opencode": lambda: OpenCodeBrain.find(sub) or "opencode 명령 없음"}[n]()
         say(f"  {n:9s} {'찾음' if n in found else '없음'}  ({where})")

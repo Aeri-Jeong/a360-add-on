@@ -19,7 +19,10 @@
 3. **말로 지시해서 만들기**: "로그인해줘"처럼 쓰면 할 일 목록이 나오고(비밀 값은 따로 가려서 받음), '실행' -> 결과 화면을 보고 '맞아요'/'아니요, 되돌리기'. 맞다고 한 단계만 왼쪽에 쌓인다.
    - LLM 없이: 오른쪽 '화면 요소'에서 버튼, 입력칸을 골라 바로 실행하거나, 브라우저에서 직접 한 뒤 '직접 조작을 단계로 넣기'.
 4. **코드 만들기**: 결과 화면에 main.py, selectors.json, input.sample.json이 보인다. '시험 실행'은 시험 계정을 넣으면 새 브라우저로 처음부터 돌려 단계별 성공/실패를 보여 준다 (계정은 저장하지 않음).
-5. **LLM 설정**: 위쪽 버튼. 비워 두면 자동 연결, 안 될 때만 채운다. '연결 시험'으로 바로 확인.
+5. **LLM 초안 쓰기** (결과 화면): 하려는 업무를 한두 줄로 적으면, LLM이 시연 전체를 보고 main.py를 통째로 다시 쓴다 (조건, 반복, 예외 처리 포함). 바꿀 내용이 diff로 먼저 보이고, '적용하고 시험 실행'을 눌러야 파일이 바뀐다. 바꾸기 전 main.py는 `.studio/history/`에 남는다.
+   - LLM 답은 적용 전에 자동으로 검사한다: 문법, `@task` 하나, 없는 셀렉터 이름, 규정 검수(check.py). 틀리면 그 오류를 붙여 한 번 다시 묻는다.
+6. **LLM으로 실패한 단계 고치기**: 시험 실행이 실패하면 버튼이 나온다. 실패한 단계, 오류, 실패 순간의 화면 요소 목록을 LLM에 보내 그 부분만 고친 코드를 받는다. 새 셀렉터가 필요하면 실패 화면의 요소에서 만들어 selectors.json에 더한다. 다시 diff 확인 -> 적용하고 시험 실행. 성공할 때까지 반복.
+7. **LLM 설정**: 위쪽 버튼. 비워 두면 자동 연결, 안 될 때만 채운다. '연결 시험'으로 바로 확인.
 
 ## 구조 (나중에 웹으로 옮길 때)
 
@@ -29,6 +32,7 @@
 | 앱 서버 | `server.py` | 화면과 엔진 사이 연결. 이 PC 안(127.0.0.1)에서만 열리고, 실행마다 바뀌는 열쇠(token)로 다른 웹 페이지의 접근을 막음 | 사내 웹 서버 + 사용자 PC 엔진 연결로 바꿈 |
 | 엔진 | `engine.py`, `guide.py`, `browser.py`, `recorder.js` | 사용자 PC에서 업무 화면 브라우저를 열고 조작, 녹화 | **사용자 PC에 남음** (업무 화면은 사용자 PC 브라우저로 열어야 하므로) |
 | 코드 생성 | `recording.py`, `codegen.py` | 조작 목록 -> main.py, 셀렉터 | 어느 쪽에 둬도 됨 |
+| LLM 초안, 고치기 | `author.py` | 시연 -> LLM 질문, 답 검사, 적용(백업) | 웹 서버 쪽으로 옮기기 쉬움 |
 | LLM 연결 | `brains.py` | 사내 API, Claude Code, opencode, 붙여 넣기 | 웹 서버 쪽으로 옮기기 쉬움 |
 
 엔진은 `submit(명령, 내용)`과 `snapshot()`(상태) 두 가지로만 화면과 이야기한다. 웹으로 옮길 때 이 두 가지를 네트워크로 잇기만 하면 된다.
@@ -65,14 +69,15 @@ LLM 연결은 **자동**이다 (`--llm` 생략 = `auto`). 아래 순서로 찾�
 
 | 순서 | 방식 | 자동으로 잡히는 조건 |
 | --- | --- | --- |
-| 1 | 사내 LLM API (OpenAI 호환) | 환경 변수 `A360KIT_LLM_BASE_URL`, `A360KIT_LLM_MODEL`(토큰은 `A360KIT_LLM_API_KEY`)이 있거나 설정 파일 `api`에 주소가 있을 때 |
-| 2 | Claude Code | PC에서 `claude` 명령이 실행될 때. 그 PC의 Claude Code 로그인과 설정(사내 LLM 연결 포함)을 그대로 쓴다 |
-| 3 | opencode | PC에서 `opencode` 명령이 실행될 때. 그 PC의 opencode 설정(사내 LLM 연결 포함)을 그대로 쓴다 |
-| 4 | 붙여 넣기 | 위가 모두 안 될 때. 질문이 화면과 `과제폴더/.studio/llm_question.txt`에 나오면 채팅창에 붙여 넣고, 답(JSON)을 터미널에 붙여 넣은 뒤 마지막 줄에 `끝` |
+| 1 | 사내 LLM API (사내 형식) | 'LLM 설정'의 "사내 형식" 주소가 있거나 환경 변수 `A360STUDIO_INHOUSE_URL`이 있을 때. 적은 주소로 바로 POST하고, 헤더 `x-dep-ticket`(키), `send-system-name`, `user-id`, `user-type`, 본문 `model` + `messages`로 보낸다. 키는 환경 변수 `A360STUDIO_INHOUSE_KEY`(이름은 설정에서 바꿀 수 있음)에서 읽는다. 답은 OpenAI 형식(`choices[0].message.content`)을 먼저 보고, 없으면 `content`, `answer`, `response`, `output`, `text`, `result`, `message`, `data` 순으로 찾는다 |
+| 2 | 사내 LLM API (OpenAI 호환) | 환경 변수 `A360KIT_LLM_BASE_URL`, `A360KIT_LLM_MODEL`(토큰은 `A360KIT_LLM_API_KEY`)이 있거나 설정 파일 `api`에 주소가 있을 때 |
+| 3 | Claude Code | PC에서 `claude` 명령이 실행될 때. 그 PC의 Claude Code 로그인과 설정(사내 LLM 연결 포함)을 그대로 쓴다 |
+| 4 | opencode | PC에서 `opencode` 명령이 실행될 때. 그 PC의 opencode 설정(사내 LLM 연결 포함)을 그대로 쓴다 |
+| 5 | 붙여 넣기 | 위가 모두 안 될 때. 질문이 화면과 `과제폴더/.studio/llm_question.txt`에 나오면 채팅창에 붙여 넣고, 답(JSON)을 터미널에 붙여 넣은 뒤 마지막 줄에 `끝` |
 
 - 먼저 `python -m a360studio llm-check`로 무엇이 잡히고 실제로 답하는지 확인한다.
 - Claude Code와 opencode는 빈 임시 폴더에서 질문만 받아 답하게 실행한다 (Claude Code는 도구 끔, opencode는 파일 수정이 막힌 `plan` 에이전트). 과제 파일을 건드리지 않는다. 옛 버전이라 이 옵션을 모르면 기본 옵션으로 다시 시도한다.
-- 하나로 정하려면 `--llm api`, `--llm claude`, `--llm opencode`, `--llm paste`, `--llm none`.
+- 하나로 정하려면 `--llm inhouse`, `--llm api`, `--llm claude`, `--llm opencode`, `--llm paste`, `--llm none`.
 - **자동으로 안 될 때만** 수동 설정: `studio/studio.config.example.json`을 복사해 명령을 실행하는 폴더의 `studio.config.json`(또는 사용자 폴더의 `.a360studio.json`)으로 저장하고 빈 칸만 채운다. 예: `claude` 명령 위치(`cmd`), 사내 API 주소와 모델(`api`), opencode 모델(`provider/model`), 찾는 순서(`order`). 토큰 값은 파일에 쓰지 않고 환경 변수 이름만 적는다.
 - 사내 LLM API 형식이 OpenAI와 다르면 `ask(system, prompt) -> str` 함수 하나만 있는 클래스를 만들어 `--llm 모듈:클래스`로 지정한다.
 - JSON 강제 옵션(`response_format`)을 모르는 API면 자동으로 빼고 다시 묻는다. 끄려면 설정의 `"json_mode": false`.
@@ -112,11 +117,13 @@ python -m a360kit.runner --script 과제폴더/main.py --input 시험입력.json
 - iframe 안 요소: 녹화는 되지만 코드에 `TODO(studio)` 표시가 붙는다. a360kit `Page`가 iframe을 직접 다루지 않기 때문이다.
 - 새 창(팝업) 안의 조작은 녹화하지 않는다 (경고만 남김).
 - 데스크톱 프로그램(pywinauto) 녹화는 없다. 웹만 된다.
-- 표에서 "n번째 줄" 같은 반복 처리, 조건 분기는 만들지 않는다. 생성된 코드를 사람이 고친다.
+- 녹화만으로는 반복, 조건 분기를 만들지 않는다. 결과 화면의 'LLM 초안 쓰기'에 업무 설명을 적으면 LLM이 넣는다 (시험 실행으로 확인 필요).
 
 ## 확인한 것
 
-테스트 14개 통과 (`pytest studio/tests`):
+테스트 18개 통과 (`pytest studio/tests`):
+- LLM 초안과 고치기: 앱 화면에서 LLM 초안 쓰기 -> 없는 셀렉터를 쓴 답은 자동으로 다시 묻기 -> 적용하고 시험 실행 실패 -> 실패 화면을 보고 고치기(새 셀렉터 추가) -> 다시 시험 실행 성공. LLM 질문에 입력 값, 비밀번호가 없는 것.
+- 사내 형식 LLM: 가짜 서버로 헤더(`x-dep-ticket` 등), OpenAI 형식과 다른 모양 답 모두 읽기, 키가 없을 때 환경 변수 이름을 알려 주는 것.
 - 앱: 실제 브라우저로 앱 화면을 눌러서 말로 지시하기(값 넣기, 비밀 값 가리기), 화면 요소에서 직접 고르기, 틀린 단계 되돌리기, 코드 만들기, 시험 실행 성공까지. 시연 녹화 화면에서 조작이 바로 쌓이고 코드가 만들어지는 것. LLM이 없을 때 질문 복사/답 붙여 넣기. LLM 설정 저장(토큰 값은 저장 안 함)과 연결 시험. 열쇠 없는 요청은 막힘.
 - 녹화 규칙(입력 합치기, 비밀번호·ID 처리, 화면 이동 확인, critical), LLM 답 해석
 - 모의 쇼핑몰에서 녹화 -> 생성 -> 생성된 main.py 실행 성공, 틀린 비밀번호면 `ScreenMismatchError`로 멈춤, 규정 검수 통과, PyRunner와 같은 방식으로 `pyrunner_run.py` 실행 성공

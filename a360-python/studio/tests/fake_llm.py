@@ -14,6 +14,8 @@ class FakeLLM:
     def __init__(self, answer: str):
         self.answer = answer
         self.requests: list[dict[str, Any]] = []
+        self.inhouse_style = "openai"
+        self.need_ticket: str | None = None
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -52,6 +54,15 @@ class FakeLLM:
                 elif path.endswith("/messages"):
                     outer.requests.append({"path": path, "body": body})
                     self._anthropic(body)
+                elif path.endswith("/inhouse"):
+                    # 사내 게이트웨이 형식 흉내: 헤더를 기록하고, inhouse_style에 따라 다른 모양으로 답한다
+                    outer.requests.append({"path": path, "body": body, "headers": dict(self.headers)})
+                    if outer.need_ticket and self.headers.get("x-dep-ticket") != outer.need_ticket:
+                        self._send(401, b'{"error": "ticket"}')
+                    elif outer.inhouse_style == "openai":
+                        self._send(200, json.dumps({"choices": [{"message": {"role": "assistant", "content": outer.answer}}]}).encode())
+                    else:
+                        self._send(200, json.dumps({"code": 200, "data": {"answer": outer.answer}}).encode())
                 else:
                     self._send(404, b'{"error": "not found"}')
 

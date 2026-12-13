@@ -28,7 +28,7 @@ from .engine import Engine
 WEB = Path(__file__).with_name("web")
 _TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
           ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
-CONFIG_KEYS = {"llm", "order", "api", "claude", "opencode"}
+CONFIG_KEYS = {"llm", "order", "inhouse", "api", "claude", "opencode"}
 
 
 def user_config_path() -> Path:

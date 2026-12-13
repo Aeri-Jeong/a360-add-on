@@ -130,16 +130,45 @@
     <div class="col-head"><h2>만들어진 과제</h2><button class="ghost sm" id="btnFolder">폴더 열기</button></div>
     <p class="path" id="resDir"></p>
     <ul class="todos" id="resTodos"></ul>
-    <div class="tabs" id="fileTabs"></div>
-    <pre class="code" id="fileView"></pre>
+
+    <div id="propBox" class="card proposal" hidden>
+      <h3 id="propTitle">LLM이 쓴 코드</h3>
+      <p class="say" id="propNotes"></p>
+      <ul class="qs" id="propQs"></ul>
+      <ul class="errs" id="propErrs"></ul>
+      <ul class="warns" id="propWarns"></ul>
+      <div class="tabs" id="propTabs"><button data-pv="diff" class="on">바뀐 부분</button><button data-pv="code">새 코드 전체</button></div>
+      <pre class="code" id="propView"></pre>
+      <div class="row"><button class="primary" id="btnApply">적용하고 시험 실행</button><button class="ghost" id="btnApplyOnly">적용만</button><button class="ghost" id="btnDiscard">버리기</button></div>
+    </div>
+
+    <div id="filesBox">
+      <div class="tabs" id="fileTabs"></div>
+      <pre class="code" id="fileView"></pre>
+    </div>
   </section>
   <section class="col side">
+    <div class="card" id="cardDraft">
+      <h3>LLM으로 스크립트 완성</h3>
+      <p class="muted">시연을 그대로 옮긴 코드를 LLM이 업무에 맞게 전체를 다시 씁니다 (반복, 조건, 예외 처리). 넣었던 값과 비밀번호는 LLM에 보내지 않습니다.</p>
+      <textarea id="taskDesc" rows="5" placeholder="이 업무를 설명해 주세요. 예:&#10;- 조회 결과 표의 모든 줄에서 금액을 읽어 합계를 돌려준다&#10;- 결과가 없으면 '데이터 없음'으로 끝낸다&#10;- 거래처는 입력으로 받는다"></textarea>
+      <button class="primary" id="btnDraft">LLM 초안 쓰기</button>
+    </div>
+    <div id="cardPaste2" class="card" hidden>
+      <h3>LLM 채팅창에 물어봐 주세요</h3>
+      <p class="muted">아래 질문을 복사해 사내 LLM 채팅창에 붙여 넣고, 받은 답을 그대로 붙여 넣어 주세요.</p>
+      <textarea id="pasteQ2" rows="6" readonly></textarea>
+      <button class="ghost sm" id="btnCopyQ2">질문 복사</button>
+      <textarea id="pasteA2" rows="4" placeholder="LLM의 답"></textarea>
+      <div class="row"><button class="primary" id="btnPasteSend2">답 보내기</button><button class="ghost" id="btnPasteCancel2">취소</button></div>
+    </div>
     <div class="card">
       <h3>시험 실행</h3>
-      <p class="muted">새 브라우저로 처음부터 실행해 봅니다. 시험용 계정은 저장하지 않습니다.</p>
+      <p class="muted">새 브라우저로 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다.</p>
       <div id="testSecrets"></div>
       <button class="primary" id="btnTest">시험 실행</button>
       <ul class="test-list" id="testList"></ul>
+      <button class="primary" id="btnRepair" hidden>LLM으로 실패한 단계 고치기</button>
     </div>
     <div class="card soft">
       <h3>A360에서 돌리기</h3>
@@ -154,8 +183,16 @@
 <dialog id="dlgSettings">
   <form method="dialog" class="settings" id="settingsForm">
     <h2>LLM 연결</h2>
-    <p class="muted">비워 두면 자동으로 찾습니다: 사내 LLM API -> 이 PC의 Claude Code -> opencode -> 채팅창 붙여 넣기. 자동으로 안 될 때만 채우세요.</p>
+    <p class="muted">비워 두면 자동으로 찾습니다: 사내 LLM API(사내 형식 -> OpenAI 호환) -> 이 PC의 Claude Code -> opencode -> 채팅창 붙여 넣기. 자동으로 안 될 때만 채우세요.</p>
     <div class="found" id="foundLine"></div>
+    <fieldset><legend>사내 LLM API (사내 형식: x-dep-ticket 헤더)</legend>
+      <label>주소 <small>보내는 주소 전체</small><input name="inhouse.url" placeholder="https://llm-gw.example.internal/..."></label>
+      <label>모델 이름<input name="inhouse.model"></label>
+      <label>키가 든 환경 변수 이름 <small>x-dep-ticket 값. 키 값은 저장하지 않습니다</small><input name="inhouse.key_env" placeholder="A360STUDIO_INHOUSE_KEY"></label>
+      <label>시스템 이름 <small>send-system-name</small><input name="inhouse.system_name"></label>
+      <label>사용자 ID <small>user-id</small><input name="inhouse.user_id"></label>
+      <label>사용자 유형 <small>user-type</small><input name="inhouse.user_type"></label>
+    </fieldset>
     <fieldset><legend>사내 LLM API (OpenAI 호환)</legend>
       <label>주소<input name="api.base_url" placeholder="https://llm.example.internal/v1"></label>
       <label>모델 이름<input name="api.model"></label>
@@ -170,7 +207,7 @@
       <label>모델 <small>provider/model, 비우면 opencode 기본값</small><input name="opencode.model"></label>
     </fieldset>
     <label>쓸 방식<select name="llm">
-      <option value="auto">자동 (위 순서)</option><option value="api">사내 LLM API만</option>
+      <option value="auto">자동 (위 순서)</option><option value="inhouse">사내 LLM API (사내 형식)만</option><option value="api">사내 LLM API (OpenAI 호환)만</option>
       <option value="claude">Claude Code만</option><option value="opencode">opencode만</option>
       <option value="paste">채팅창 붙여 넣기</option><option value="none">LLM 쓰지 않기</option></select></label>
     <div class="check" id="checkOut"></div>

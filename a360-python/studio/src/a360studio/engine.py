@@ -8,6 +8,7 @@ Playwright 동기 API는 한 스레드에서만 써야 하므로, 모든 브라�
 """
 from __future__ import annotations
 
+import difflib
 import json
 import queue
 import sys
@@ -17,7 +18,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-from . import brains, codegen, recording
+from . import author, brains, codegen, recording
 from .guide import Workshop, describe, parse_direct, test_run
 
 PHASES = ("idle", "recording", "guiding", "busy", "planned", "paste", "executed", "manual", "done")
@@ -64,9 +65,13 @@ class Engine:
         self.screenshot: bytes | None = None
         self._last_events = -1
         self._shot_t = 0.0
+        self._author_builder: recording.Builder | None = None  # 코드 만들기 때의 조작 기록 (LLM 초안용)
+        self._last_test: dict[str, Any] | None = None
+        self._proposal: dict[str, Any] | None = None
         self.state: dict[str, Any] = {"phase": "idle", "notes": [], "busy": "", "project": None, "steps": [],
                                       "live": [], "plan": None, "paste": None, "screen": None, "elements": [],
                                       "result": None, "test": None, "llm": None, "llm_check": None, "error": None,
+                                      "proposal": None, "description": "",
                                       "version": 0}
         self.thread = threading.Thread(target=self._loop, name="a360studio-engine", daemon=True)
         self.thread.start()
@@ -265,6 +270,10 @@ class Engine:
         if not self.paste:
             return
         p, self.paste = self.paste, None
+        if p.get("purpose") in ("draft", "repair"):
+            self._set(paste=None, phase="done" if self.project and self.project["mode"] == "record" else "guiding")
+            self._make_proposal(p["purpose"], b.get("answer") or "", p["screen"], p["system"], p["prompt"], retry=False)
+            return
         self._set(paste=None, phase="guiding")
         self._plan_from(p["instruction"], b.get("answer") or "", p["planned"])
 
@@ -298,7 +307,9 @@ class Engine:
 
     def cmd_cancel_plan(self, b: dict[str, Any]) -> None:
         self.plan = self.paste = None
-        self._set(plan=None, paste=None, phase="guiding")
+        back = "done" if self.project and self.project["mode"] == "record" and self.state.get("result") else (
+            "recording" if self.project and self.project["mode"] == "record" else "guiding")
+        self._set(plan=None, paste=None, phase=back)
 
     def cmd_run_plan(self, b: dict[str, Any]) -> None:
         if not self.plan:
@@ -342,10 +353,12 @@ class Engine:
             events = list(self.session.events) if self.session else []
             bld = recording.build(events, self.project.get("system"))
             res = codegen.write_task(bld, out, mode="record", task_name=self.project["name"], events=events)
+            self._author_builder = bld
             self._close()
             self._set(phase="done")
         else:
             res = self.work.save()
+            self._author_builder = self.work.builder()
         res["files"] = {n: (out / n).read_text(encoding="utf-8") for n in ("main.py", "selectors.json", "input.sample.json")}
         res["secrets"] = list((json.loads(res["files"]["input.sample.json"]).get("secrets") or {}).keys())
         self._set(result=res)
@@ -353,24 +366,178 @@ class Engine:
             self.note(f"코드를 만들었습니다: {res['dir']}")
 
     def cmd_test(self, b: dict[str, Any]) -> None:
-        """저장한 과제를 새 브라우저로 처음부터 실행. secrets: {"ERP": {"user": "...", "password": "..."}} (저장하지 않음)"""
+        """저장한 과제를 새 브라우저로 처음부터 한 단계씩 실행. secrets는 저장하지 않는다. 단계 결과가 바로바로 화면에 보인다."""
         if self.project is None:
             return
-        if self.state.get("result") is None or self.project["mode"] == "guide":
+        if self.state.get("result") is None:
             self.cmd_save({}, quiet=True)
-        res = test_run(Path(self.project["out"]), b.get("secrets") or None)
+        live: list[dict[str, Any]] = []
+
+        def on_event(ev: dict[str, Any]) -> None:
+            name = ev.get("step")
+            if ev.get("event") == "step_start":
+                live.append({"name": name, "ok": None})
+            elif ev.get("event") in ("step_end", "step_failed"):
+                for item in reversed(live):
+                    if item["name"] == name and item["ok"] is None:
+                        item["ok"] = ev["event"] == "step_end"
+                        if ev.get("error"):
+                            item["error"] = ev["error"]
+                        break
+            else:
+                return
+            self._set(test={"running": True, "steps": [dict(x) for x in live], "ok": None, "error": None})
+
+        self._set(test={"running": True, "steps": [], "ok": None, "error": None})
+        res = test_run(Path(self.project["out"]), b.get("secrets") or None, on_event=on_event)
+        self._last_test = res
         steps = [{"name": s["name"], "ok": s["status"] == "success", "error": s.get("error")} for s in res.get("steps", [])]
         err = res.get("error") or {}
-        self._set(test={"ok": res.get("status") == "success", "steps": steps,
-                        "error": f"{err.get('type', '')}: {err.get('message', '')}".strip(": ") if err else None})
+        self._set(test={"running": False, "ok": res.get("status") == "success", "steps": steps,
+                        "error": f"{err.get('type', '')}: {err.get('message', '')}".strip(": ") if err else None,
+                        "can_repair": res.get("status") != "success" and bool(err)})
         self.note("시험 실행 결과: " + ("성공" if res.get("status") == "success" else "실패"),
                   "info" if res.get("status") == "success" else "error")
+
+    # ---- LLM이 통째로 쓰고, 실패한 단계만 고치기 ---------------------------------------------
+    def _task_dir(self) -> Path:
+        return Path(self.project["out"])
+
+    def _system(self) -> str:
+        sel = json.loads((self._task_dir() / "selectors.json").read_text(encoding="utf-8"))
+        return next(iter(sel), (self.project.get("system") or "SYSTEM") + ".x.y").split(".")[0]
+
+    def cmd_draft(self, b: dict[str, Any]) -> None:
+        """시연 전체 + 업무 설명 -> LLM이 main.py 전체 초안을 쓴다."""
+        if self.project is None or self.state.get("result") is None:
+            raise ValueError("먼저 '코드 만들기'를 해 주세요")
+        desc = (b.get("description") or "").strip()
+        self._set(description=desc)
+        if self._author_builder is None:
+            data = json.loads((self._task_dir() / "recording.json").read_text(encoding="utf-8"))
+            self._author_builder = recording.build(data["events"], self.project.get("system"))
+        code = (self._task_dir() / "main.py").read_text(encoding="utf-8")
+        prompt = author.draft_prompt(desc, self._author_builder, code, self._system())
+        self._ask_author("draft", author.SYSTEM_DRAFT, prompt, None)
+
+    def cmd_repair(self, b: dict[str, Any]) -> None:
+        """시험 실행에서 실패한 단계를, 실패 순간 화면을 보여 주며 LLM이 고친다."""
+        if not self._last_test or self._last_test.get("status") == "success":
+            raise ValueError("고칠 실패가 없습니다. 먼저 시험 실행을 해 주세요")
+        code = (self._task_dir() / "main.py").read_text(encoding="utf-8")
+        sel = json.loads((self._task_dir() / "selectors.json").read_text(encoding="utf-8"))
+        screen = self._failure_screen()
+        prompt = author.repair_prompt(self.state.get("description") or "", code, self._last_test, sel, screen)
+        self._ask_author("repair", author.SYSTEM_REPAIR, prompt, screen)
+
+    def _ask_author(self, kind: str, system: str, prompt: str, screen: dict[str, Any] | None) -> None:
+        self._ensure_brain()
+        try:
+            answer = self.brain.ask(system, prompt)
+        except NeedPaste as np:
+            self.paste = {"purpose": kind, "screen": screen, "system": system, "prompt": prompt}
+            self._set(phase="paste", paste={"instruction": "코드 초안" if kind == "draft" else "실패한 단계 고치기",
+                                            "question": str(np), "purpose": kind})
+            return
+        except (brains.NoLLM, brains.LLMFailed) as exc:
+            self.note(f"LLM에서 답을 받지 못했습니다: {exc}", "error")
+            return
+        self._make_proposal(kind, answer, screen, system, prompt)
+
+    def _make_proposal(self, kind: str, answer: str, screen: dict[str, Any] | None, system: str, prompt: str,
+                       retry: bool = True) -> None:
+        try:
+            prop = author.parse_code_answer(answer)
+        except ValueError as exc:
+            self.note(f"LLM 답에서 코드를 찾지 못했습니다: {exc}", "error")
+            return
+        sel = json.loads((self._task_dir() / "selectors.json").read_text(encoding="utf-8"))
+        add, errs = author.new_selector_entries(prop["new_selectors"], screen, self._system())
+        e2, warns = author.validate(prop["code"], set(sel) | set(add), self._task_dir(), self._system())
+        errs += e2
+        if errs and retry and not isinstance(self.brain, UiPaste):  # 한 번은 문제를 알려 주고 다시 쓰게 한다
+            self.note("LLM 코드에 문제가 있어 한 번 더 고쳐 달라고 했습니다: " + "; ".join(errs[:3]), "warn")
+            again = prompt + "\n\n이전 답의 문제 (모두 고쳐서 다시 답한다):\n" + "\n".join("- " + e for e in errs)
+            try:
+                answer2 = self.brain.ask(system, again)
+            except Exception as exc:
+                self.note(f"다시 묻지 못했습니다: {exc}", "error")
+            else:
+                self._make_proposal(kind, answer2, screen, system, prompt, retry=False)
+                return
+        old = (self._task_dir() / "main.py").read_text(encoding="utf-8")
+        diff = "\n".join(difflib.unified_diff(old.splitlines(), prop["code"].splitlines(), "지금 코드", "새 코드",
+                                               lineterm="", n=2))
+        self._proposal = {"kind": kind, "code": prop["code"], "selectors_add": add}
+        self._set(proposal={"kind": kind, "code": prop["code"], "diff": diff, "notes": prop["notes"],
+                            "questions": prop["questions"], "inputs": prop["inputs"], "errors": errs, "warns": warns,
+                            "new_selectors": list(add)})
+        self.note("LLM이 " + ("초안을 썼습니다" if kind == "draft" else "고친 코드를 냈습니다") + ". 확인하고 적용해 주세요.")
+
+    def cmd_apply_proposal(self, b: dict[str, Any]) -> None:
+        if not self._proposal:
+            return
+        if self.state.get("proposal", {}).get("errors") and not b.get("force"):
+            raise ValueError("검사에서 막힌 문제가 있어 적용하지 않았습니다")
+        backup = author.apply(self._task_dir(), self._proposal)
+        self._proposal = None
+        out = self._task_dir()
+        res = dict(self.state["result"])
+        res["files"] = {n: (out / n).read_text(encoding="utf-8") for n in ("main.py", "selectors.json", "input.sample.json")}
+        self._set(proposal=None, result=res, test=None)
+        self.note(f"새 코드를 적용했습니다 (이전 코드: {backup.name}). '시험 실행'으로 확인해 주세요.")
+
+    def cmd_discard_proposal(self, b: dict[str, Any]) -> None:
+        self._proposal = None
+        self._set(proposal=None)
+
+    def _failure_screen(self) -> dict[str, Any] | None:
+        art = self._task_dir() / ".studio" / "artifacts"
+        htmls = sorted(art.glob("fail_*.html"), key=lambda p: p.stat().st_mtime) if art.exists() else []
+        if not htmls:
+            return None
+        html = htmls[-1].read_text(encoding="utf-8", errors="replace")
+        steps = (self._last_test or {}).get("steps") or []
+        last = steps[-1].get("screen", {}).get("web", {}) if steps else {}
+        try:
+            els = self._elements_from_html(html)
+        except Exception as exc:
+            self.note(f"실패 화면을 읽지 못했습니다: {exc}", "warn")
+            return None
+        return author.screen_from_elements(els, last.get("url", ""), last.get("title", ""))
+
+    def _elements_from_html(self, html: str) -> list[dict[str, Any]]:
+        """실패 순간 저장된 HTML을 네트워크 없이 열어 요소 목록을 만든다 (입력값은 모으지 않음)."""
+        from a360kit.healing import COLLECT_JS
+
+        def collect(ctx: Any) -> list[dict[str, Any]]:
+            page = ctx.new_page()
+            try:
+                page.route("**/*", lambda r: r.abort())
+                page.set_content(html, wait_until="domcontentloaded", timeout=10000)
+                return page.evaluate(COLLECT_JS)
+            finally:
+                page.close()
+
+        if self.session is not None and not self.session.closed:
+            return collect(self.session.context)
+        from playwright.sync_api import sync_playwright
+
+        from .browser import launch_options
+
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(**launch_options(headless=True, channel=self.channel))
+            try:
+                return collect(br.new_context(java_script_enabled=False))
+            finally:
+                br.close()
 
     def cmd_close(self, b: dict[str, Any]) -> None:
         self._close()
         self.project = self.work = self.plan = self.paste = None
+        self._author_builder = self._last_test = self._proposal = None
         self._set(phase="idle", project=None, steps=[], live=[], plan=None, paste=None, screen=None, elements=[],
-                  result=None, test=None)
+                  result=None, test=None, proposal=None, description="")
 
     def cmd_llm_check(self, b: dict[str, Any]) -> None:
         results: list[dict[str, Any]] = []
@@ -383,4 +550,5 @@ class Engine:
 _BUSY = {"start": "브라우저를 여는 중", "instruct": "LLM에게 묻는 중", "paste_answer": "답을 읽는 중",
          "run_plan": "브라우저에서 실행하는 중", "confirm": "정리하는 중", "save": "코드를 만드는 중",
          "test": "새 브라우저로 처음부터 실행하는 중 (1~2분)", "llm_check": "LLM 연결을 시험하는 중",
-         "elements": "화면 요소를 읽는 중"}
+         "elements": "화면 요소를 읽는 중", "draft": "LLM이 시연 전체를 보고 코드를 쓰는 중 (1~3분)",
+         "repair": "LLM이 실패한 단계를 고치는 중", "apply_proposal": "새 코드를 적용하는 중"}

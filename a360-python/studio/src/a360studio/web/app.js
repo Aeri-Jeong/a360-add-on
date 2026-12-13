@@ -67,13 +67,17 @@
 
     for (const n of S.notes || []) if (n.t > lastNote) { toast(n.text, n.kind); lastNote = n.t; }
 
+    if (S.proposal) $("btnApply").disabled = $("btnApplyOnly").disabled = (S.proposal.errors || []).length > 0 || !!S.busy;
     if (!p) { show("home"); return; }
     if (S.result && (!prev.result || prev.result.dir !== S.result.dir || prev.result.files?.["main.py"] !== S.result.files?.["main.py"])) {
       renderResult(); show("result");
     } else if (view === "home") {
       show("work");
     }
-    if (S.test !== prev.test) renderTest();
+    if (JSON.stringify(S.test) !== JSON.stringify(prev.test)) renderTest();
+    if (JSON.stringify(S.proposal) !== JSON.stringify(prev.proposal)) renderProposal();
+    renderPaste2();
+    if (S.result && prev.result && JSON.stringify(S.result.files) !== JSON.stringify(prev.result.files)) renderResult();
     renderWork();
     if (S.shot_at && S.shot_at !== lastShot) { lastShot = S.shot_at; loadShot(); }
   }
@@ -100,7 +104,7 @@
     $("cardPlan").hidden = S.phase !== "planned" || !S.plan;
     $("cardConfirm").hidden = S.phase !== "executed";
     $("cardManual").hidden = S.phase !== "manual";
-    $("cardPaste").hidden = S.phase !== "paste" || !S.paste;
+    $("cardPaste").hidden = S.phase !== "paste" || !S.paste || !!S.paste.purpose;
     if (S.phase === "planned" && S.plan) renderPlan();
     if (S.phase === "executed" && S.pending && document.activeElement !== $("stepName")) $("stepName").value = S.pending.name;
     if (S.phase === "paste" && S.paste && $("pasteQ").value !== S.paste.question) { $("pasteQ").value = S.paste.question; $("pasteA").value = ""; }
@@ -152,19 +156,50 @@
     $("resTodos").innerHTML = (r.todos || []).map((t) => `<li>확인 필요: ${esc(t)}</li>`).join("");
     $("fileTabs").innerHTML = Object.keys(r.files).map((n) => `<button data-file="${esc(n)}" class="${n === fileTab ? "on" : ""}">${esc(n)}</button>`).join("");
     $("fileView").textContent = r.files[fileTab] || "";
-    $("testSecrets").innerHTML = (r.secrets || []).map((s) => `
+    const secKey = JSON.stringify(r.secrets || []);
+    if ($("testSecrets").dataset.key !== secKey) $("testSecrets").dataset.key = secKey, $("testSecrets").innerHTML = (r.secrets || []).map((s) => `
       <label>${esc(s)} 시험 계정 ID<input data-sec="${esc(s)}" data-f="user" autocomplete="off"></label>
       <label>${esc(s)} 시험 비밀번호<input data-sec="${esc(s)}" data-f="password" type="password" autocomplete="off"></label>`).join("");
     $("sysName").textContent = (r.secrets || [])[0] || (S.project.system || "시스템 이름");
     $("btnBackWork").hidden = S.project.mode === "record";
+    if (document.activeElement !== $("taskDesc") && !$("taskDesc").value) $("taskDesc").value = S.description || "";
     renderTest();
+    renderProposal();
   }
 
   function renderTest() {
     const t = S.test;
+    const cls = (s) => (s.ok === null ? "run" : s.ok ? "ok" : "bad");
+    const word = (s) => (s.ok === null ? "실행 중" : s.ok ? "성공" : "실패");
     $("testList").innerHTML = !t ? "" :
-      t.steps.map((s) => `<li class="${s.ok ? "ok" : "bad"}">${s.ok ? "성공" : "실패"} · ${esc(s.name)}${s.error ? "<br>" + esc(s.error) : ""}</li>`).join("") +
-      `<li class="${t.ok ? "ok" : "bad"}"><b>${t.ok ? "시험 실행 성공" : "시험 실행 실패"}</b>${t.error ? "<br>" + esc(t.error) : ""}</li>`;
+      t.steps.map((s) => `<li class="${cls(s)}">${word(s)} · ${esc(s.name)}${s.error ? "<br>" + esc(s.error) : ""}</li>`).join("") +
+      (t.running ? "" : `<li class="${t.ok ? "ok" : "bad"}"><b>${t.ok ? "시험 실행 성공" : "시험 실행 실패"}</b>${t.error ? "<br>" + esc(t.error) : ""}</li>`);
+    $("btnRepair").hidden = !(t && t.can_repair);
+  }
+
+  let propView = "diff";
+  function renderProposal() {
+    const p = S.proposal;
+    $("propBox").hidden = !p;
+    $("filesBox").hidden = !!p;
+    if (!p) return;
+    $("propTitle").textContent = p.kind === "draft" ? "LLM이 쓴 초안" : "LLM이 고친 코드";
+    $("propNotes").textContent = p.notes || "";
+    $("propQs").innerHTML = (p.questions || []).map((q) => `<li>LLM 질문: ${esc(q)}</li>`).join("");
+    $("propErrs").innerHTML = (p.errors || []).map((e) => `<li>막힘: ${esc(e)}</li>`).join("");
+    $("propWarns").innerHTML = (p.warns || []).map((e) => `<li>주의: ${esc(e)}</li>`).join("") +
+      (p.new_selectors || []).map((k) => `<li>새 셀렉터: ${esc(k)}</li>`).join("");
+    $("btnApply").disabled = $("btnApplyOnly").disabled = (p.errors || []).length > 0 || !!S.busy;
+    document.querySelectorAll("#propTabs button").forEach((b) => b.classList.toggle("on", b.dataset.pv === propView));
+    if (propView === "code") $("propView").textContent = p.code;
+    else $("propView").innerHTML = (p.diff || "(바뀐 곳 없음)").split("\n").map((l) =>
+      `<span class="${l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : ""}">${esc(l)}</span>`).join("\n");
+  }
+
+  function renderPaste2() {
+    const on = S.phase === "paste" && S.paste && !!S.paste.purpose;
+    $("cardPaste2").hidden = !on;
+    if (on && $("pasteQ2").value !== S.paste.question) { $("pasteQ2").value = S.paste.question; $("pasteA2").value = ""; }
   }
 
   // ---- 버튼 ----------------------------------------------------------------------
@@ -223,18 +258,34 @@
     const b = ev.target.closest("button[data-file]");
     if (b) { fileTab = b.dataset.file; renderResult(); }
   });
-  $("btnTest").onclick = () => {
+  $("btnTest").onclick = () => cmd("test", { secrets: testSecrets() });
+  $("btnDraft").onclick = () => cmd("draft", { description: $("taskDesc").value });
+  $("btnRepair").onclick = () => cmd("repair");
+  $("propTabs").addEventListener("click", (ev) => {
+    const b = ev.target.closest("button[data-pv]");
+    if (b) { propView = b.dataset.pv; renderProposal(); }
+  });
+  const testSecrets = () => {
     const secrets = {};
     document.querySelectorAll("#testSecrets input[data-sec]").forEach((i) => {
       (secrets[i.dataset.sec] = secrets[i.dataset.sec] || {})[i.dataset.f] = i.value;
     });
-    cmd("test", { secrets });
+    return secrets;
   };
+  $("btnApply").onclick = async () => { await cmd("apply_proposal"); cmd("test", { secrets: testSecrets() }); };
+  $("btnApplyOnly").onclick = () => cmd("apply_proposal");
+  $("btnDiscard").onclick = () => cmd("discard_proposal");
+  $("btnCopyQ2").onclick = async () => {
+    try { await navigator.clipboard.writeText($("pasteQ2").value); toast("질문을 복사했습니다"); }
+    catch (e) { $("pasteQ2").select(); document.execCommand("copy"); toast("질문을 복사했습니다"); }
+  };
+  $("btnPasteSend2").onclick = () => cmd("paste_answer", { answer: $("pasteA2").value });
+  $("btnPasteCancel2").onclick = () => cmd("cancel_plan");
   $("btnFolder").onclick = () => api("/api/open_folder", {}).catch((e) => toast(e.message, "error"));
   $("btnBackWork").onclick = () => show("work");
 
   // ---- LLM 설정 -------------------------------------------------------------------
-  const CFG_FIELDS = ["api.base_url", "api.model", "api.api_key_env", "claude.cmd", "claude.model", "opencode.cmd", "opencode.model", "llm"];
+  const CFG_FIELDS = ["inhouse.url", "inhouse.model", "inhouse.key_env", "inhouse.system_name", "inhouse.user_id", "inhouse.user_type", "api.base_url", "api.model", "api.api_key_env", "claude.cmd", "claude.model", "opencode.cmd", "opencode.model", "llm"];
   $("btnSettings").onclick = async () => {
     const r = await api("/api/config");
     const f = $("settingsForm");

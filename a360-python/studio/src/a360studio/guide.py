@@ -11,6 +11,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -385,8 +386,14 @@ def action_text(a: dict[str, Any], selectors: dict[str, Any]) -> str:
     return f"{_VERB.get(do, do)}: {name}{extra}"
 
 
-def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, timeout: int = 600) -> dict[str, Any]:
-    """저장한 과제를 새 브라우저로 처음부터 실행한다. 시험용 비밀 값은 임시 파일에만 두고 바로 지운다."""
+def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, timeout: int = 600,
+             on_event: Any = None) -> dict[str, Any]:
+    """저장한 과제를 새 브라우저로 처음부터 실행한다. 시험용 비밀 값은 임시 파일에만 두고 바로 지운다.
+
+    on_event(로그 한 줄 dict): 실행 중 단계 시작/끝/실패를 바로 알려 준다 (앱 화면에 단계별로 보이기).
+    """
+    import time as _time
+
     out_dir = Path(out_dir)
     sample = json.loads((out_dir / "input.sample.json").read_text(encoding="utf-8"))
     if secrets:
@@ -395,17 +402,40 @@ def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, ti
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         out.unlink()
-    sample["artifacts_dir"] = str(out_dir / ".studio" / "artifacts")
+    art = out_dir / ".studio" / "artifacts"
+    if art.exists():
+        shutil.rmtree(art, ignore_errors=True)  # 지난 시험의 실패 화면이 섞이지 않게
+    sample["artifacts_dir"] = str(art)
     fd, tmp = tempfile.mkstemp(suffix=".json")
+    log = art / "run.log.jsonl"
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(sample, f, ensure_ascii=False)
-        subprocess.run([sys.executable, "-m", "a360kit.runner", "--script", str(out_dir / "main.py"),
-                        "--input", tmp, "--output", str(out)], timeout=timeout, capture_output=True)
+        proc = subprocess.Popen([sys.executable, "-m", "a360kit.runner", "--script", str(out_dir / "main.py"),
+                                 "--input", tmp, "--output", str(out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pos, start = 0, _time.monotonic()
+        while True:
+            done = proc.poll() is not None
+            if on_event is not None and log.exists():
+                with open(log, encoding="utf-8") as fh:
+                    fh.seek(pos)
+                    chunk = fh.read()
+                    pos = fh.tell()
+                for line in chunk.splitlines():
+                    try:
+                        on_event(json.loads(line))
+                    except ValueError:
+                        pass
+            if done:
+                break
+            if _time.monotonic() - start > timeout:
+                proc.kill()
+                break
+            _time.sleep(0.3)
     finally:
         os.remove(tmp)
     if not out.exists():
-        return {"status": "error", "error": {"message": "실행 결과 파일이 만들어지지 않았습니다"}, "steps": []}
+        return {"status": "error", "error": {"message": "실행 결과 파일이 만들어지지 않았습니다 (시간 초과 또는 실행 실패)"}, "steps": []}
     return json.loads(out.read_text(encoding="utf-8"))
 
 

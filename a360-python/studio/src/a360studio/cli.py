@@ -89,10 +89,10 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--channel", help="msedge 또는 chrome (기본: Windows는 Edge)")
         if name == "guide":
             sp.add_argument("--llm", default=None,
-                            help="auto | api | claude | opencode | paste | none | 모듈:클래스 (기본: 설정 파일 값, 없으면 auto)")
+                            help="auto | inhouse | api | claude | opencode | paste | none | 모듈:클래스 (기본: 설정 파일 값, 없으면 auto)")
         sp.set_defaults(fn=fn)
     sp = sub.add_parser("llm-check", help="이 PC에서 쓸 수 있는 LLM을 찾아 연결을 시험한다")
-    sp.add_argument("--only", choices=["api", "claude", "opencode"])
+    sp.add_argument("--only", choices=["inhouse", "api", "claude", "opencode"])
     sp.set_defaults(fn=lambda a: __import__("a360studio.brains", fromlist=["check"]).check(a.only))
     sp = sub.add_parser("rebuild")
     sp.add_argument("recording")
