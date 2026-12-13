@@ -42,6 +42,10 @@ SYSTEM = """너는 웹 업무 자동화 스크립트를 사람과 함께 한 단
 - 화면이 바뀔 조작이면 마지막에 expect로 바뀐 화면에서 보일 글자를 하나 넣으면 좋다(확실할 때만).
 반드시 JSON 하나로만 답한다: {"say": "한 줄 설명", "actions": [ ... ]}"""
 
+SYSTEM_DESKTOP = (SYSTEM.replace("웹 업무 자동화", "Windows 데스크톱 프로그램 업무 자동화")
+                  .replace('  {"do": "goto", "url": "주소"}\n', "")
+                  .replace("화면이 바뀔 조작이면", "창이나 화면이 바뀔 조작이면"))
+
 HELP = """명령 (그 밖의 말은 모두 LLM에게 지시로 보냅니다)
   목록            지금 화면의 요소 번호 보기 (목록 전체: 모두 보기)
   클릭 3          3번 요소 클릭
@@ -201,13 +205,21 @@ class Workshop:
     """말로 지시하기의 핵심. 계획 -> (값 받기) -> 실행 -> 맞음/아니오. 사람과 묻고 답하는 일은 하지 않는다."""
 
     def __init__(self, session: Any, brain: Brain | None, out_dir: Path, *, system: str | None = None,
-                 task_name: str | None = None, template: Path | None = None):
+                 task_name: str | None = None, template: Path | None = None, desktop: dict[str, Any] | None = None):
         self.s, self.brain = session, brain
+        self.desktop = desktop  # 데스크톱 프로그램이면 {"window": 창 제목 일부, "start": 실행 명령}
         self.out_dir, self.system, self.task_name, self.template = Path(out_dir), system, task_name, template
         self.mark = len(session.events)
         self.steps: list[dict[str, Any]] = []  # {"name", "start", "end"}
         self.last_list: list[dict[str, Any]] = []
         self.pending: dict[str, Any] | None = None  # 실행했고 맞음/아니오를 기다리는 단계
+
+    @property
+    def is_desktop(self) -> bool:
+        return getattr(self.s, "kind", "web") == "desktop"
+
+    def _loc(self) -> str:
+        return self.s.location() if hasattr(self.s, "location") else self.s.page.url
 
     # 화면 요소
     def elements(self) -> list[dict[str, Any]]:
@@ -225,7 +237,7 @@ class Workshop:
 
     def question(self, instruction: str) -> tuple[str, str, list[dict[str, Any]]]:
         planned = self.elements()
-        return SYSTEM, build_prompt(instruction, self.s.page.url, self.s.title(), planned,
+        return SYSTEM_DESKTOP if self.is_desktop else SYSTEM, build_prompt(instruction, self._loc(), self.s.title(), planned,
                                     [st["name"] for st in self.steps]), planned
 
     def plan_from_answer(self, instruction: str, answer: str, planned: list[dict[str, Any]]) -> dict[str, Any]:
@@ -247,7 +259,7 @@ class Workshop:
         values = {str(k): v for k, v in (values or {}).items()}
         need_idx = {n["i"] for n in plan["needs"]}
         acts = [dict(a, _i=i) if i in need_idx else a for i, a in enumerate(plan["actions"])]
-        before_url, start = self.s.page.url, len(self.s.events)
+        before_url, start = self._loc(), len(self.s.events)
         try:
             expects = self._execute(acts, plan["planned"], values)
         except Exception as exc:
@@ -256,13 +268,30 @@ class Workshop:
         self.last_list = []
         self.mark = start
         self.pending = {"name": plan["name"], "expects": expects, "before_url": before_url, "start": start}
-        return {"ok": True, "url": self.s.page.url, "title": self.s.title()}
+        return {"ok": True, "url": self._loc(), "title": self.s.title()}
 
     def _execute(self, actions: list[dict[str, Any]], planned: list[dict[str, Any]], values: dict[str, str]) -> list[dict[str, Any]]:
         expects: list[dict[str, Any]] = []
         wanted = {e["idx"]: _identity(e) for e in planned}
         for a in actions:
             do = a["do"]
+            if self.is_desktop:
+                if do == "expect":
+                    expects.append(a)
+                    self._wait_text(a["text"])
+                elif do == "goto":
+                    raise ValueError("데스크톱 프로그램에서는 주소 이동을 쓸 수 없습니다")
+                else:
+                    ident = wanted.get(a["el"])
+                    if ident is None:
+                        raise LookupError(f"{a['el']}번 요소가 목록에 없습니다")
+                    match = [e for e in self.s.elements() if _identity(e) == ident]
+                    if not match:
+                        raise LookupError(f"{a['el']}번 요소가 화면에서 사라졌습니다 (앞 조작으로 화면이 바뀌었을 수 있음)")
+                    self.s.act(match[0], do, self._resolve(a, values) if do in ("fill", "select") else None,
+                               a.get("key") or "Enter")
+                self.s.settle()
+                continue
             if do == "goto":
                 self.s.page.goto(a["url"])
             elif do == "expect":
@@ -287,11 +316,20 @@ class Workshop:
             self.s.settle()
         return expects
 
+    def _wait_text(self, text: str, timeout: float = 5.0) -> None:
+        import time as _time
+
+        end = _time.monotonic() + timeout
+        while not self.s.has_text(text):
+            if _time.monotonic() > end:
+                raise LookupError(f"화면에 '{text}' 글자가 보이지 않습니다")
+            self.s.pump(300)
+
     def manual_begin(self) -> None:
         """사람이 브라우저에서 직접 조작한 것을 한 단계로 넣기 시작."""
         self.s.settle()
         self.mark = len(self.s.events)
-        self.pending = {"name": "직접 조작", "expects": [], "before_url": self.s.page.url, "start": self.mark, "manual": True}
+        self.pending = {"name": "직접 조작", "expects": [], "before_url": self._loc(), "start": self.mark, "manual": True}
 
     def confirm(self, ok: bool, name: str | None = None) -> str:
         p = self.pending
@@ -310,6 +348,8 @@ class Workshop:
             self.mark = len(self.s.events)
             return f"단계 {len(self.steps)} '{name}'을(를) 넣었습니다."
         self._rollback(start, p["before_url"])
+        if self.is_desktop:
+            return "이 단계는 넣지 않았습니다. 프로그램 화면은 자동으로 되돌리지 못하니, 필요하면 직접 되돌려 주세요."
         return "이 단계는 넣지 않았습니다. 화면을 되돌렸습니다 (입력칸에 넣은 글자는 남아 있을 수 있음)."
 
     def _discard_since(self, start: int) -> None:
@@ -318,6 +358,12 @@ class Workshop:
 
     def _rollback(self, start: int, before_url: str) -> None:
         self._discard_since(start)
+        if self.is_desktop:  # 프로그램 화면은 되돌리는 방법이 없다 (뒤로 가기가 없음). 기록만 버린다
+            self.s.settle()
+            self._discard_since(start)
+            self.mark = len(self.s.events)
+            self.last_list = []
+            return
         if self.s.page.url.split("#")[0] != before_url.split("#")[0]:
             try:
                 self.s.page.go_back()
@@ -337,7 +383,8 @@ class Workshop:
         st = self.steps.pop()
         for ev in self.s.events[st["start"]:st["end"]]:
             ev["discard"] = True
-        return f"단계 '{st['name']}'을(를) 뺐습니다. 브라우저 화면은 그대로이니 필요하면 직접 되돌려 주세요."
+        where = "프로그램" if self.is_desktop else "브라우저"
+        return f"단계 '{st['name']}'을(를) 뺐습니다. {where} 화면은 그대로이니 필요하면 직접 되돌려 주세요."
 
     # 결과
     def kept_events(self) -> list[dict[str, Any]]:
@@ -364,7 +411,7 @@ class Workshop:
         events = self.kept_events()
         b = recording.build(events, self.system)
         return codegen.write_task(b, self.out_dir, mode="guide", task_name=self.task_name, template=self.template,
-                                  events=events)
+                                  events=events, desktop=self.desktop)
 
 
 def action_text(a: dict[str, Any], selectors: dict[str, Any]) -> str:

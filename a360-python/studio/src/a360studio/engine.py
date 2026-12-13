@@ -50,8 +50,9 @@ class _Say:
 
 class Engine:
     def __init__(self, *, headless: bool = False, channel: str | None = None, session_factory: Callable | None = None,
-                 brain_factory: Callable[[], Any] | None = None):
+                 brain_factory: Callable[[], Any] | None = None, desktop_factory: Callable | None = None):
         self.headless, self.channel = headless, channel
+        self._desktop_factory = desktop_factory  # (창 제목 일부, 실행 명령) -> backend. 시험에서 가짜 화면을 넣는다
         self._session_factory = session_factory
         self._brain_factory = brain_factory
         self.q: queue.Queue = queue.Queue()
@@ -138,7 +139,8 @@ class Engine:
         s = self.session
         if s is None or s.closed:
             return
-        screen = {"url": s.page.url, "title": s.title()}
+        desk = getattr(s, "kind", "web") == "desktop"
+        screen = {"url": "" if desk else s.location(), "title": s.title()}
         upd: dict[str, Any] = {"screen": screen}
         if self.work is not None:
             upd["steps"] = self.work.step_views()
@@ -150,8 +152,10 @@ class Engine:
         if shot:
             try:
                 self._shot_t = time.monotonic()
-                self.screenshot = s.page.screenshot(type="png")
-                upd["shot_at"] = time.time()
+                png = s.screenshot()
+                if png:
+                    self.screenshot = png
+                    upd["shot_at"] = time.time()
             except Exception:
                 pass
         self._set(**upd)
@@ -187,10 +191,14 @@ class Engine:
             return
         if s.closed:
             if self.state["phase"] not in ("done", "idle"):
-                self.note("브라우저가 닫혔습니다. '코드 만들기'로 지금까지 한 것을 저장할 수 있습니다.", "warn")
+                self.note(("프로그램이" if getattr(s, "kind", "web") == "desktop" else "브라우저가")
+                          + " 닫혔습니다. '코드 만들기'로 지금까지 한 것을 저장할 수 있습니다.", "warn")
                 self._set(phase="done" if self.project and self.project["mode"] == "record" else self.state["phase"])
             return
         s.pump(150)
+        trouble = s.trouble() if hasattr(s, "trouble") else None
+        if trouble:
+            self.note(f"녹화 중 화면을 읽다가 문제가 있었습니다: {trouble}. 일부 조작이 기록되지 않았을 수 있습니다.", "warn")
         if len(s.events) != self._last_events:
             self._refresh(shot=time.monotonic() - self._shot_t > 1.5)
 
@@ -204,27 +212,40 @@ class Engine:
 
     # ---- 명령 ---------------------------------------------------------------------
     def cmd_start(self, b: dict[str, Any]) -> None:
-        """새 과제 시작. mode: record(시연 녹화) | guide(말로 지시하기)"""
+        """새 과제 시작. mode: record(시연 녹화) | guide(말로 지시하기), target: web(웹 화면) | desktop(데스크톱 프로그램)"""
         from .browser import Session
 
         name = (b.get("name") or "").strip() or "new_task"
         url = (b.get("url") or "").strip()
-        if not url:
+        target = "desktop" if b.get("target") == "desktop" else "web"
+        desktop = None
+        if target == "desktop":
+            desktop = {"window": (b.get("window") or "").strip(), "start": (b.get("start") or "").strip()}
+            if not desktop["window"] and not desktop["start"]:
+                raise ValueError("창 제목(일부)이나 실행 명령 중 하나는 넣어 주세요")
+            url = ""
+        elif not url:
             raise ValueError("시작 주소를 넣어 주세요")
         out = Path(b.get("out") or Path.home() / "a360studio" / recording.slug(name, "task")).expanduser()
         mode = b.get("mode") if b.get("mode") in ("record", "guide") else "guide"
         self._close()
-        factory = self._session_factory or (lambda u: Session(u, headless=self.headless, channel=self.channel))
-        self.session = factory(url)
+        if desktop is not None:
+            from .desk import DesktopSession, UiaBackend
+
+            make = self._desktop_factory or (lambda w, s: UiaBackend(w or None, s or None))
+            self.session = DesktopSession(make(desktop["window"], desktop["start"]))
+        else:
+            factory = self._session_factory or (lambda u: Session(u, headless=self.headless, channel=self.channel))
+            self.session = factory(url)
         self.project = {"name": name, "url": url, "system": (b.get("system") or "").strip() or None,
-                        "out": str(out), "mode": mode}
-        self.work = Workshop(self.session, None, out, system=self.project["system"], task_name=name)
+                        "out": str(out), "mode": mode, "target": target, "desktop": desktop}
+        self.work = Workshop(self.session, None, out, system=self.project["system"], task_name=name, desktop=desktop)
         self.plan = self.paste = None
         self._set(project=self.project, phase="recording" if mode == "record" else "guiding", plan=None, paste=None,
                   result=None, test=None, steps=[], live=[], elements=[])
         if mode == "guide":
             self._ensure_brain()
-        self.note("브라우저를 열었습니다. " + ("업무를 한 번 해 보이세요. 다 했으면 '녹화 끝내고 코드 만들기'를 누르세요."
+        self.note(("프로그램 창에 연결했습니다. " if desktop is not None else "브라우저를 열었습니다. ") + ("업무를 한 번 해 보이세요. 다 했으면 '녹화 끝내고 코드 만들기'를 누르세요."
                                           if mode == "record" else "무엇을 할지 말로 적어 보세요. 예: 로그인해줘"))
         self._refresh(shot=True)
 
@@ -327,7 +348,7 @@ class Engine:
     def cmd_manual(self, b: dict[str, Any]) -> None:
         self.work.manual_begin()
         self._set(phase="manual", pending={"name": "직접 조작"})
-        self.note("브라우저에서 직접 조작하세요. 다 했으면 '이 조작을 단계로 넣기'를 누르세요.")
+        self.note(("프로그램에서" if self._desk() else "브라우저에서") + " 직접 조작하세요. 다 했으면 '이 조작을 단계로 넣기'를 누르세요.")
 
     def cmd_confirm(self, b: dict[str, Any]) -> None:
         msg = self.work.confirm(bool(b.get("ok")), b.get("name"))
@@ -352,7 +373,8 @@ class Engine:
                 self.session.settle()
             events = list(self.session.events) if self.session else []
             bld = recording.build(events, self.project.get("system"))
-            res = codegen.write_task(bld, out, mode="record", task_name=self.project["name"], events=events)
+            res = codegen.write_task(bld, out, mode="record", task_name=self.project["name"], events=events,
+                                     desktop=self.project.get("desktop"))
             self._author_builder = bld
             self._close()
             self._set(phase="done")
@@ -400,6 +422,9 @@ class Engine:
                   "info" if res.get("status") == "success" else "error")
 
     # ---- LLM이 통째로 쓰고, 실패한 단계만 고치기 ---------------------------------------------
+    def _desk(self) -> bool:
+        return bool(self.project and self.project.get("target") == "desktop")
+
     def _task_dir(self) -> Path:
         return Path(self.project["out"])
 
@@ -418,7 +443,7 @@ class Engine:
             self._author_builder = recording.build(data["events"], self.project.get("system"))
         code = (self._task_dir() / "main.py").read_text(encoding="utf-8")
         prompt = author.draft_prompt(desc, self._author_builder, code, self._system())
-        self._ask_author("draft", author.SYSTEM_DRAFT, prompt, None)
+        self._ask_author("draft", author.system_for("draft", self._desk()), prompt, None)
 
     def cmd_repair(self, b: dict[str, Any]) -> None:
         """시험 실행에서 실패한 단계를, 실패 순간 화면을 보여 주며 LLM이 고친다."""
@@ -428,7 +453,7 @@ class Engine:
         sel = json.loads((self._task_dir() / "selectors.json").read_text(encoding="utf-8"))
         screen = self._failure_screen()
         prompt = author.repair_prompt(self.state.get("description") or "", code, self._last_test, sel, screen)
-        self._ask_author("repair", author.SYSTEM_REPAIR, prompt, screen)
+        self._ask_author("repair", author.system_for("repair", self._desk()), prompt, screen)
 
     def _ask_author(self, kind: str, system: str, prompt: str, screen: dict[str, Any] | None) -> None:
         self._ensure_brain()
@@ -493,6 +518,16 @@ class Engine:
 
     def _failure_screen(self) -> dict[str, Any] | None:
         art = self._task_dir() / ".studio" / "artifacts"
+        if self._desk():
+            from .desk import parse_controls_dump
+
+            dumps = sorted(art.glob("fail_*_controls.txt"), key=lambda p: p.stat().st_mtime) if art.exists() else []
+            if not dumps:
+                return None
+            els = parse_controls_dump(dumps[-1].read_text(encoding="utf-8", errors="replace"))
+            steps = (self._last_test or {}).get("steps") or []
+            title = (steps[-1].get("screen", {}).get("desktop", {}) if steps else {}).get("window", "")
+            return author.screen_from_elements(els, "", title)
         htmls = sorted(art.glob("fail_*.html"), key=lambda p: p.stat().st_mtime) if art.exists() else []
         if not htmls:
             return None

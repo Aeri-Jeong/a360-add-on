@@ -36,6 +36,8 @@ class Session:
     expect (guide에서 넣은 확인)
     """
 
+    kind = "web"
+
     def __init__(self, url: str | None = None, *, headless: bool = False, channel: str | None = None):
         from playwright.sync_api import sync_playwright
 
@@ -95,6 +97,12 @@ class Session:
     def elements(self) -> list[dict[str, Any]]:
         """지금 화면의 조작 가능한 요소 목록 (a360kit 자동 복구와 같은 수집). 각 요소에 data-a360kit-idx 표식이 달린다."""
         return self.page.evaluate(COLLECT_JS)
+
+    def location(self) -> str:
+        return self.page.url
+
+    def screenshot(self) -> bytes | None:
+        return self.page.screenshot(type="png")
 
     def title(self) -> str:
         try:

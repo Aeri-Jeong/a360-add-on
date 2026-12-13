@@ -26,6 +26,11 @@ from .errors import ScreenMismatchError
 from .selectors import SelectorProvider
 
 _STORE_KEY = re.compile(r"^[A-Za-z][\w-]*\.[\w-]+\.[\w-]+$")
+def literal_keys(text: str) -> str:
+    """type_keys에 글자 그대로 넣기. + ^ % ~ ( ) { } 는 특수 키로 읽히므로 감싼다."""
+    return re.sub(r"[+^%~(){}]", lambda m: "{" + m.group(0) + "}", text or "")
+
+
 ALLOWED = {"title", "title_re", "auto_id", "control_type", "class_name", "found_index", "best_match"}
 
 
@@ -93,7 +98,7 @@ class Window:
             el.set_focus()
             if clear:
                 el.type_keys("^a{DELETE}")
-            el.type_keys(text, with_spaces=True, with_tabs=True, with_newlines=True, pause=0.02)
+            el.type_keys(literal_keys(text), with_spaces=True, with_tabs=True, with_newlines=True, pause=0.02)
 
     def text(self, key: str | dict[str, Any]) -> str:
         el = self.locate(key)
@@ -159,13 +164,19 @@ def attach(ctx: TaskContext, *, title: str | None = None, title_re: str | None =
         raise ValueError("title, title_re, process, path, start 중 하나는 있어야 합니다.")
     if start:
         app = Application(backend=backend).start(start, timeout=timeout_s)
-        spec = app.window(**crit) if crit else app.top_window()
+        # 제목을 줬으면 화면 전체에서 찾는다 (실행 파일이 다른 프로세스로 창을 띄우는 프로그램이 있다)
+        spec = Desktop(backend=backend).window(**crit) if crit else app.top_window()
     elif process is not None or path:
         app = Application(backend=backend).connect(timeout=timeout_s, **({"process": process} if process is not None
                                                                         else {"path": path}))
         spec = app.window(**crit) if crit else app.top_window()
     else:
         spec = Desktop(backend=backend).window(**crit)
+    if crit and not spec.exists(timeout=min(3.0, timeout_s)):
+        # 대화 상자처럼 다른 창에 딸린 창은 맨 위 창 목록에 없을 수 있다. 창 안쪽까지 찾아본다
+        inner = Desktop(backend=backend).window(top_level_only=False, control_type="Window", **crit)
+        if inner.exists(timeout=1.0):
+            spec = inner
     spec.wait("visible", timeout=timeout_s)
     win = Window(ctx, spec, selectors)
 
@@ -178,9 +189,16 @@ def attach(ctx: TaskContext, *, title: str | None = None, title_re: str | None =
             out.append(shot)
         except Exception as exc:
             c.log.warning("desktop_screenshot_failed", error=str(exc))
-        out.append(win.dump(c.artifact_path(f"fail_{safe}_controls.txt")))
+        try:
+            out.append(win.dump(c.artifact_path(f"fail_{safe}_controls.txt")))
+        except Exception as exc:
+            c.log.warning("desktop_dump_failed", error=str(exc))
         return out
 
+    old = getattr(ctx, "_desktop_capturer", None)  # 창을 다시 잡으면 앞 창의 실패 기록 담당은 뺀다 (닫힌 창을 기다리지 않게)
+    if old is not None and old in getattr(ctx, "_capturers", []):
+        ctx._capturers.remove(old)
+    ctx._desktop_capturer = capture
     ctx.add_capturer(capture)
     ctx.add_probe("desktop", lambda: {"window": win._title()})
     return win

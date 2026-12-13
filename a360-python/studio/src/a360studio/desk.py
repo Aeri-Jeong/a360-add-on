@@ -1,0 +1,659 @@
+"""데스크톱 프로그램(Windows) 세션. 시연 녹화와 말로 지시하기가 웹 세션(browser.Session)과 같은 방식으로 쓴다.
+
+구조
+    DesktopSession  이벤트 목록, 화면 요소, 조작. 웹 세션과 같은 이름의 기능을 갖는다 (events, elements, settle, pump ...)
+    backend         실제 화면을 다루는 부분. UiaBackend는 pywinauto(UI Automation)를 쓴다. 시험에서는 가짜 backend를 넣는다.
+
+요소 정보(facts)는 웹과 같은 이름을 쓰고(tag, role, label, text, type ...), 데스크톱 전용 값은 uia에 넣는다.
+    {"tag": "button", "role": "button", "label": "저장", "text": "저장", "id": "btnSave",
+     "uia": {"control_type": "Button", "title": "저장", "auto_id": "btnSave", "class_name": "Button", "index": 0}}
+셀렉터 후보는 a360kit.desktop과 같은 형식이다: {"type": "uia", "value": "{\\"auto_id\\": ..., \\"control_type\\": ...}"}
+
+주의: 실제 Windows 화면 조작(UiaBackend)은 바깥에서 돌려 보지 못했다. 사내 PC에서 확인이 필요하다.
+      UI Automation으로 요소가 보이지 않는 프로그램(일부 자체 그리기 화면, Curl 런타임 등)은 녹화되지 않는다.
+"""
+from __future__ import annotations
+
+import collections
+import io
+import json
+import re
+import threading
+import time
+from typing import Any
+
+PREFIX = "win://"
+
+# control_type -> (tag, role, input_type). tag와 role은 웹 녹화 규칙(recording.Builder)이 그대로 통하도록 맞춘 이름이다
+KINDS: dict[str, tuple[str, str, str]] = {
+    "Button": ("button", "button", ""), "SplitButton": ("button", "button", ""),
+    "Edit": ("input", "textbox", "text"), "Document": ("textarea", "textbox", ""),
+    "ComboBox": ("select", "combobox", ""),
+    "CheckBox": ("input", "checkbox", "checkbox"), "RadioButton": ("input", "radio", "radio"),
+    "TabItem": ("li", "tab", ""), "MenuItem": ("li", "menuitem", ""), "ListItem": ("li", "option", ""),
+    "TreeItem": ("li", "option", ""), "DataItem": ("td", "option", ""), "Hyperlink": ("a", "link", ""),
+    "Text": ("span", "", ""),
+}
+CLICKABLE = {"Button", "SplitButton", "CheckBox", "RadioButton", "TabItem", "MenuItem", "ListItem", "TreeItem",
+             "DataItem", "Hyperlink"}
+EDITABLE = {"Edit", "Document"}
+MAX_ELEMENTS = 300
+MAX_VALUE = 2000
+KEYS = {"Enter": "{ENTER}", "Tab": "{TAB}", "Escape": "{ESC}", "Esc": "{ESC}"}
+
+
+def win_url(title: str) -> str:
+    return PREFIX + (title or "")
+
+
+def literal_keys(text: str) -> str:
+    """pywinauto type_keys에 글자 그대로 넣기. + ^ % ~ ( ) { } 는 특수 키로 읽히므로 감싼다."""
+    return re.sub(r"[+^%~(){}]", lambda m: "{" + m.group(0) + "}", text or "")
+
+
+def title_of(url: str) -> str:
+    return (url or "")[len(PREFIX):] if is_win(url) else ""
+
+
+def is_win(url: str | None) -> bool:
+    return bool(url) and str(url).startswith(PREFIX)
+
+
+def make_facts(control_type: str, name: str = "", auto_id: str = "", class_name: str = "", *, password: bool = False,
+               index: int | None = None, nth: int | None = None) -> dict[str, Any]:
+    """UI Automation 요소 하나를 웹과 같은 이름의 요소 정보로 바꾼다."""
+    tag, role, itype = KINDS.get(control_type, ("div", "", ""))
+    raw = name or ""
+    name = raw.strip()
+    auto_id = str(auto_id or "").strip()
+    uia: dict[str, Any] = {"control_type": control_type}
+    if name:
+        uia["title"] = raw  # pywinauto는 이름을 글자 그대로 비교하므로 앞뒤 빈칸도 남긴다
+    if auto_id:
+        uia["auto_id"] = auto_id
+    if class_name:
+        uia["class_name"] = class_name
+    if index is not None:
+        uia["index"] = index
+    facts: dict[str, Any] = {"tag": tag, "role": role, "label": name, "text": "" if control_type in EDITABLE else name,
+                             "uia": uia}
+    if itype:
+        facts["input_type"] = "password" if password else itype
+    if password:
+        facts["type"] = "password"
+    if auto_id and not auto_id.isdigit():  # 숫자뿐인 ID(Win32 컨트롤 번호)는 이름으로 쓰기에 알아보기 어렵다
+        facts["id"] = auto_id
+    if nth is not None:
+        facts["nth_of_type"] = nth
+    return facts
+
+
+def uia_candidates(facts: dict[str, Any]) -> list[dict[str, str]]:
+    """1순위부터: 자동화 ID -> 보이는 이름 -> 클래스와 몇 번째인지. (a360kit.desktop이 순서대로 시도한다)"""
+    u = facts.get("uia") or {}
+    ct = u.get("control_type")
+    out: list[dict[str, Any]] = []
+    if u.get("auto_id"):
+        out.append({"auto_id": u["auto_id"], "control_type": ct})
+    if u.get("title") and ct not in EDITABLE:  # 입력칸은 pywinauto가 '이름' 대신 '들어 있는 값'과 비교하므로 쓸 수 없다
+        out.append({"title": u["title"], "control_type": ct})
+    if u.get("class_name") and u.get("index") is not None:
+        out.append({"class_name": u["class_name"], "control_type": ct, "found_index": u["index"]})
+    return [{"type": "uia", "value": json.dumps(c, ensure_ascii=False)} for c in out]
+
+
+def parse_controls_dump(text: str) -> list[dict[str, Any]]:
+    """a360kit.desktop이 실패 때 남기는 요소 트리 파일(print_control_identifiers)에서 요소 목록을 만든다."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in re.finditer(r"child_window\((.*)\)\s*$", text or "", re.M):
+        args = dict(re.findall(r'(\w+)="((?:[^"\\]|\\.)*)"', m.group(1)))
+        ct = args.get("control_type")
+        if ct not in KINDS or m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        if ct == "Text" and not args.get("title"):
+            continue
+        # 입력칸의 title은 이름이 아니라 그때 들어 있던 값(시험 입력, 로그인 ID)이다. 읽지 않는다
+        title = "" if ct in EDITABLE else args.get("title", "")
+        facts = make_facts(ct, title, args.get("auto_id", ""), args.get("class_name", ""))
+        facts["idx"] = len(out)
+        out.append(facts)
+        if len(out) >= MAX_ELEMENTS:
+            break
+    return out
+
+
+class DesktopSession:
+    """데스크톱 프로그램 창 하나 + 녹화 이벤트 목록. browser.Session과 같은 쓰임새.
+
+    events 항목 kind: click | input | select | press (화면에서 온 것), nav (창이 바뀜), expect
+    url 자리에 "win://창 제목"을 넣는다. 화면(셀렉터 키의 가운데 이름)은 창 제목에서 만든다.
+    """
+
+    kind = "desktop"
+
+    def __init__(self, backend: Any):
+        self.b = backend
+        self.events: list[dict[str, Any]] = []
+        self._title = backend.window_title()
+        self._told: str | None = None
+        self._nav()
+
+    # ---- 이벤트 ---------------------------------------------------------------
+    def _nav(self) -> None:
+        self.events.append({"kind": "nav", "url": win_url(self._title), "t": int(time.time() * 1000), "seq": len(self.events)})
+
+    def _add(self, ev: dict[str, Any]) -> None:
+        if ev.get("kind") == "window":
+            if ev.get("title") and ev["title"] != self._title:
+                self._title = ev["title"]
+                self._nav()
+            return
+        ev.setdefault("t", int(time.time() * 1000))
+        ev.setdefault("url", win_url(ev.pop("window", None) or self._title))
+        ev["seq"] = len(self.events)
+        self.events.append(ev)
+
+    def _drain(self) -> None:
+        for ev in self.b.poll():
+            self._add(ev)
+
+    def _sync_title(self) -> None:
+        try:
+            title = self.b.window_title()
+        except Exception:
+            return
+        if title and title != self._title:
+            self._title = title
+            self._nav()
+
+    # ---- 웹 세션과 같은 이름 ----------------------------------------------------
+    @property
+    def closed(self) -> bool:
+        try:
+            return not self.b.alive()
+        except Exception:
+            return True
+
+    def trouble(self) -> str | None:
+        """녹화가 지켜보다가 난 오류 (있으면 한 번 알려 준다)."""
+        err = getattr(self.b, "last_error", None)
+        if err and err != self._told:
+            self._told = err
+            return err
+        return None
+
+    def location(self) -> str:
+        return win_url(self._title)
+
+    def title(self) -> str:
+        return self._title
+
+    def pump(self, ms: int = 200) -> None:
+        end = time.monotonic() + ms / 1000
+        while True:
+            self._drain()
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(0.05, left))
+
+    def settle(self) -> None:
+        """조작 직후 창이 바뀌거나 값이 들어오는 것을 기다린다."""
+        self.pump(500)
+        self._sync_title()
+        self._drain()
+
+    def elements(self) -> list[dict[str, Any]]:
+        els = self.b.elements()
+        counts: dict[tuple, int] = {}
+        for i, e in enumerate(els):
+            e["idx"] = i
+            ident = (e.get("role"), e.get("label"), e.get("id"))
+            e["nth_of_type"] = counts.get(ident, 0)  # 이름이 같은 요소 가운데 몇 번째인지 (다시 찾을 때 구분)
+            counts[ident] = e["nth_of_type"] + 1
+        return els
+
+    def screenshot(self) -> bytes | None:
+        try:
+            return self.b.screenshot()
+        except Exception:
+            return None
+
+    def has_text(self, text: str) -> bool:
+        return self.b.has_text(text)
+
+    def act(self, el: dict[str, Any], do: str, value: str | None = None, key: str | None = None) -> None:
+        """스튜디오가 직접 하는 조작 (말로 지시하기). 화면에서 실제로 하고, 같은 내용을 이벤트로 남긴다."""
+        self._drain()
+        self.b.act(el, do, value if do != "press" else (key or "Enter"))
+        facts = {k: v for k, v in el.items() if k != "idx"}
+        if do == "click":
+            ev: dict[str, Any] = {"kind": "click", "el": facts}
+        elif do == "fill":
+            secret = facts.get("type") == "password"
+            ev = {"kind": "input", "el": facts, "value": None if secret else value, "secret": secret}
+        elif do == "select":
+            ev = {"kind": "select", "el": facts, "value": value, "label": value}
+        elif do == "press":
+            ev = {"kind": "press", "el": facts, "key": key or "Enter"}
+        else:
+            raise ValueError(f"데스크톱에서 할 수 없는 조작: {do}")
+        self._add(ev)
+
+    def close(self) -> None:
+        """녹화만 멈춘다. 업무 프로그램은 닫지 않는다."""
+        try:
+            self.b.close()
+        except Exception:
+            pass
+
+
+# ---- 실제 Windows 화면 (pywinauto UI Automation) --------------------------------------------
+class UiaBackend:
+    """떠 있는 창에 붙어서 요소 읽기, 조작, 사람의 조작 지켜보기(녹화)를 한다.
+
+    녹화는 화면을 가로채지 않고 지켜보기만 한다: 마우스 왼쪽 버튼이 눌린 순간 그 자리의 요소를 읽고,
+    글자 입력은 키를 하나하나 기록하지 않고 입력칸의 값이 바뀐 것을 읽는다. 비밀번호 칸은 값을 읽지 않는다.
+    """
+
+    def __init__(self, title_part: str | None = None, start: str | None = None, timeout: float = 20.0):
+        import ctypes
+
+        if not hasattr(ctypes, "WinDLL"):
+            raise RuntimeError("데스크톱 프로그램 녹화는 Windows에서만 됩니다")
+        try:
+            from pywinauto import Application, Desktop
+        except ImportError as exc:
+            raise RuntimeError('pywinauto가 없습니다. 명령 창에서 pip install "pywinauto>=0.6.8" pillow 를 실행해 주세요') from exc
+        self._ctypes = ctypes
+        self._load_win32()
+        self._q: collections.deque = collections.deque(maxlen=5000)
+        self._stop = threading.Event()
+        self._suppress = False
+        self._wrappers: list[Any] = []
+        self.errors = 0
+        self.last_error: str | None = None
+        self._sent_title: str | None = None
+        title_part = (title_part or "").strip()
+        if not title_part and not start:
+            raise ValueError("창 제목(일부)이나 실행 명령 중 하나는 넣어 주세요")
+        app = None
+        if start:
+            app = Application(backend="uia").start(start, timeout=timeout)
+        if title_part:
+            wrapper = self._wait_window(Desktop, title_part, timeout)
+        else:
+            spec = app.top_window()
+            spec.wait("visible", timeout=timeout)
+            wrapper = spec.wrapper_object()
+        self.pid = wrapper.process_id()
+        self.hwnd = wrapper.handle
+        if not self.hwnd:
+            raise LookupError("프로그램 창의 번호(핸들)를 읽지 못했습니다")
+        try:
+            wrapper.set_focus()
+        except Exception:
+            pass
+        self._thread = threading.Thread(target=self._watch, name="a360studio-desktop-watch", daemon=True)
+        self._thread.start()
+
+    def _load_win32(self) -> None:
+        """Win32 함수를 형식을 정해서 부른다 (64비트에서 창 번호가 잘리거나 음수로 읽히지 않게)."""
+        ctypes = self._ctypes
+        from ctypes import wintypes as wt
+
+        u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+        u.GetForegroundWindow.restype = wt.HWND
+        u.IsWindow.argtypes = [wt.HWND]
+        u.IsWindow.restype = wt.BOOL
+        u.GetWindowTextLengthW.argtypes = [wt.HWND]
+        u.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+        u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+        u.GetWindowThreadProcessId.restype = wt.DWORD
+        u.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        u.GetAsyncKeyState.restype = ctypes.c_short
+        u.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+        u.GetSystemMetrics.argtypes = [ctypes.c_int]
+        k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        k.OpenProcess.restype = wt.HANDLE
+        k.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+        k.CloseHandle.argtypes = [wt.HANDLE]
+        self._user32, self._kernel32, self._wt = u, k, wt
+        self._click_vk = 0x02 if u.GetSystemMetrics(23) else 0x01  # 마우스 왼쪽/오른쪽을 바꿔 쓰는 설정
+
+    @staticmethod
+    def _wait_window(Desktop: Any, title_part: str, timeout: float) -> Any:
+        pat = ".*" + re.escape(title_part) + ".*"
+        end = time.monotonic() + timeout
+        while True:
+            wins = [w for w in Desktop(backend="uia").windows(title_re=pat, visible_only=True)
+                    if "A360 스튜디오" not in (w.window_text() or "")]
+            if wins:
+                return wins[0]
+            if time.monotonic() > end:
+                raise LookupError(f"제목에 '{title_part}'가 들어간 창을 찾지 못했습니다. 프로그램이 떠 있는지 확인해 주세요")
+            time.sleep(0.5)
+
+    # ---- 창 ------------------------------------------------------------------
+    def _text_of(self, hwnd: Any) -> str:
+        if not hwnd:
+            return ""
+        n = self._user32.GetWindowTextLengthW(hwnd)
+        buf = self._ctypes.create_unicode_buffer(n + 1)
+        self._user32.GetWindowTextW(hwnd, buf, n + 1)
+        return buf.value
+
+    def _pid_of(self, hwnd: Any) -> int:
+        if not hwnd:
+            return 0
+        pid = self._wt.DWORD(0)
+        self._user32.GetWindowThreadProcessId(hwnd, self._ctypes.byref(pid))
+        return pid.value
+
+    def _in_front(self) -> bool:
+        return self._pid_of(self._user32.GetForegroundWindow()) == self.pid
+
+    def _win(self) -> Any:
+        from pywinauto import Desktop
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        from pywinauto.uia_element_info import UIAElementInfo
+
+        if not self.hwnd or not self._user32.IsWindow(self.hwnd):
+            wins = [w for w in Desktop(backend="uia").windows(process=self.pid, visible_only=True) if w.handle]
+            if not wins:
+                raise LookupError("프로그램 창이 닫혔습니다")
+            self.hwnd = wins[0].handle
+        return UIAWrapper(UIAElementInfo(self.hwnd))
+
+    def window_title(self) -> str:
+        if not self._user32.IsWindow(self.hwnd):
+            try:
+                self._win()
+            except Exception:
+                return ""
+        return self._text_of(self.hwnd)
+
+    def alive(self) -> bool:
+        h = self._kernel32.OpenProcess(0x1000, False, self.pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return bool(self._user32.IsWindow(self.hwnd))
+        try:
+            code = self._wt.DWORD(0)
+            self._kernel32.GetExitCodeProcess(h, self._ctypes.byref(code))
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            self._kernel32.CloseHandle(h)
+
+    # ---- 요소 ----------------------------------------------------------------
+    @staticmethod
+    def _is_password(info: Any) -> bool:
+        """비밀번호 칸인지. 확인하지 못하면 비밀번호 칸으로 본다 (값을 읽지 않는 쪽이 안전하다)."""
+        try:
+            return bool(info.element.CurrentIsPassword)
+        except Exception:
+            return True
+
+    def _scan(self) -> list[tuple[Any, dict[str, Any]]]:
+        """지금 창의 요소 전부 (wrapper, facts). index는 같은 종류, 같은 클래스 가운데 몇 번째인지(found_index)."""
+        out: list[tuple[Any, dict[str, Any]]] = []
+        counts: dict[tuple, int] = {}
+        for w in self._win().descendants():
+            info = w.element_info
+            try:
+                ct, cls = info.control_type, info.class_name or ""
+            except Exception:
+                continue
+            idx = counts.get((ct, cls), 0)
+            counts[(ct, cls)] = idx + 1
+            if ct not in KINDS:
+                continue
+            out.append((w, make_facts(ct, info.name or "", info.automation_id or "", cls,
+                                      password=ct in EDITABLE and self._is_password(info), index=idx if cls else None)))
+        return out
+
+    def _index_of(self, info: Any) -> int | None:
+        """같은 종류, 같은 클래스 가운데 몇 번째인지. pywinauto가 found_index를 셀 때와 같은 방법으로 센다."""
+        from pywinauto.uia_element_info import UIAElementInfo
+
+        ct, cls = info.control_type, info.class_name
+        if not cls:
+            return None
+        for i, e in enumerate(UIAElementInfo(self.hwnd).descendants(control_type=ct, class_name=cls)):
+            if e == info:
+                return i
+        return None
+
+    def elements(self) -> list[dict[str, Any]]:
+        els: list[dict[str, Any]] = []
+        self._wrappers = []
+        for w, facts in self._scan():
+            try:
+                if not w.is_visible():
+                    continue
+            except Exception:
+                continue
+            if facts["uia"]["control_type"] == "Text" and not facts["label"]:
+                continue
+            els.append(facts)
+            self._wrappers.append(w)
+            if len(els) >= MAX_ELEMENTS:
+                break
+        return els
+
+    def has_text(self, text: str) -> bool:
+        if text in self.window_title():
+            return True
+        for w in self._win().descendants():
+            try:
+                info = w.element_info
+                if info.control_type not in EDITABLE and text in (info.name or ""):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def screenshot(self) -> bytes | None:
+        img = self._win().capture_as_image()
+        if img is None:
+            return None
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
+    def act(self, el: dict[str, Any], do: str, value: str | None = None) -> None:
+        w = self._wrappers[el["idx"]]
+        self._suppress = True
+        try:
+            try:  # 스튜디오 창이 앞에 있으면 클릭이 스튜디오에 떨어진다. 업무 프로그램을 앞으로 가져온다
+                self._win().set_focus()
+                time.sleep(0.2)
+            except Exception:
+                pass
+            if do == "click":
+                w.click_input()
+            elif do == "fill":
+                try:
+                    w.set_edit_text(value or "")
+                except Exception:
+                    w.set_focus()
+                    w.type_keys("^a{DELETE}")
+                    w.type_keys(literal_keys(value or ""), with_spaces=True, with_tabs=True, with_newlines=True, pause=0.02)
+            elif do == "select":
+                if el.get("uia", {}).get("control_type") != "ComboBox":
+                    raise ValueError("선택은 선택 상자(ComboBox)에서만 됩니다. 목록의 항목은 클릭으로 고르세요")
+                w.select(value)
+            elif do == "press":
+                w.type_keys(KEYS.get(value or "Enter", "{ENTER}"))
+            else:
+                raise ValueError(f"데스크톱에서 할 수 없는 조작: {do}")
+            time.sleep(0.3)
+        finally:
+            self._q.clear()
+            self._sent_title = None
+            self._suppress = False
+
+    # ---- 사람의 조작 지켜보기 (녹화) ---------------------------------------------
+    def poll(self) -> list[dict[str, Any]]:
+        out = []
+        while self._q:
+            out.append(self._q.popleft())
+        return out
+
+    def _put(self, ev: dict[str, Any]) -> None:
+        ev["t"] = int(time.time() * 1000)
+        self._q.append(ev)
+
+    def _watch(self) -> None:
+        co = None
+        try:
+            import comtypes
+
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)  # 이 스레드에서 UI Automation(COM)을 쓰기 위해
+            co = comtypes
+        except Exception:
+            pass
+        st: dict[str, Any] = {"down": False, "enter": False, "focus": None, "combo": None, "n": 0}
+        try:
+            while not self._stop.wait(0.015):
+                st["n"] += 1
+                try:
+                    self._tick(st)
+                except Exception as exc:
+                    self.errors += 1
+                    self.last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+        finally:
+            if co is not None:
+                try:
+                    co.CoUninitialize()
+                except Exception:
+                    pass
+
+    def _key(self, vk: int) -> bool:
+        return self._user32.GetAsyncKeyState(vk) < 0
+
+    def _tick(self, st: dict[str, Any]) -> None:
+        down, enter = self._key(self._click_vk), self._key(0x0D)
+        was_down, was_enter = st["down"], st["enter"]
+        st["down"], st["enter"] = down, enter
+        if self._suppress:
+            return
+        if down and not was_down:
+            self._on_click(st)
+        f = st["focus"]
+        if enter and not was_enter and f is not None and f["edit"] and self._in_front():
+            self._read_focus(st)
+            self._put({"kind": "press", "el": f["facts"], "key": "Enter", "window": self._text_of(self.hwnd)})
+        if f is not None and f["secret"] and not f["typed"] and self._in_front():
+            if any(self._key(vk) for vk in (*range(0x30, 0x5B), *range(0x60, 0x70), *range(0xBA, 0xE0))):
+                f["typed"] = True  # 비밀번호 칸: 값은 읽지 않고 '무언가 넣었다'는 것만 남긴다
+                self._put({"kind": "input", "el": f["facts"], "value": None, "secret": True,
+                           "window": self._text_of(self.hwnd)})
+        if st["n"] % 6 == 0:
+            self._check_window()
+            self._check_focus(st)
+
+    def _check_window(self) -> None:
+        fg = self._user32.GetForegroundWindow()
+        if not fg or self._pid_of(fg) != self.pid:
+            return
+        title = self._text_of(fg)
+        if not title:
+            return  # 제목 없는 창(시작 그림, 작은 알림)은 화면으로 치지 않는다
+        self.hwnd = fg
+        if title != self._sent_title:  # 창이 바뀌었거나 같은 창의 제목이 바뀐 때만 알린다
+            self._sent_title = title
+            self._put({"kind": "window", "title": title})
+
+    def _value(self, info: Any) -> str | None:
+        from pywinauto.controls.uiawrapper import UIAWrapper
+
+        w = UIAWrapper(info)
+        try:
+            return str(w.iface_value.CurrentValue)[:MAX_VALUE]
+        except Exception:
+            pass
+        try:
+            return str(w.iface_text.DocumentRange.GetText(MAX_VALUE))
+        except Exception:
+            return None
+
+    def _facts_of(self, info: Any, value: str | None = None) -> dict[str, Any]:
+        ct = info.control_type
+        name = info.name or ""
+        if ct in EDITABLE and value and name == value:
+            name = ""  # 이름 자리에 들어 있는 값을 돌려주는 프로그램이 있다. 값은 이름으로 쓰지 않는다
+        return make_facts(ct, name, info.automation_id or "", info.class_name or "",
+                          password=ct in EDITABLE and self._is_password(info), index=self._index_of(info))
+
+    def _check_focus(self, st: dict[str, Any]) -> None:
+        from pywinauto.uia_defines import IUIA
+        from pywinauto.uia_element_info import UIAElementInfo
+
+        info = UIAElementInfo(IUIA().iuia.GetFocusedElement())
+        if info.process_id != self.pid:
+            return
+        f = st["focus"]
+        if f is not None and f["info"] == info:
+            self._read_focus(st)
+            return
+        self._read_focus(st)  # 다른 칸으로 넘어가기 직전에 친 글자까지 남긴다
+        if info.control_type not in EDITABLE:
+            st["focus"] = None
+            return
+        secret = self._is_password(info)
+        value = None if secret else self._value(info)
+        st["focus"] = {"info": info, "facts": self._facts_of(info, value), "secret": secret, "typed": False,
+                       "last": value, "edit": info.control_type == "Edit"}
+
+    def _read_focus(self, st: dict[str, Any]) -> None:
+        f = st["focus"]
+        if f is None or f["secret"]:
+            return
+        v = self._value(f["info"])
+        if v is not None and v != f["last"]:
+            f["last"] = v
+            self._put({"kind": "input", "el": f["facts"], "value": v, "window": self._text_of(self.hwnd)})
+
+    def _on_click(self, st: dict[str, Any]) -> None:
+        from pywinauto.uia_element_info import UIAElementInfo
+
+        pt = self._wt.POINT()
+        self._user32.GetCursorPos(self._ctypes.byref(pt))
+        info = UIAElementInfo.from_point(pt.x, pt.y)
+        if info is None or info.process_id != self.pid:
+            return
+        self._read_focus(st)  # 클릭 전에 치던 글자를 먼저 남긴다
+        self._check_window()  # 창이 바뀐 것을 클릭보다 먼저 알린다
+        chain = [info]
+        for _ in range(4):  # 버튼 안의 글자, 그림을 눌러도 버튼으로 본다
+            parent = chain[-1].parent
+            if parent is None or parent.control_type == "Window":
+                break
+            chain.append(parent)
+        types = [c.control_type for c in chain]
+        fg = self._user32.GetForegroundWindow()  # 스튜디오에서 넘어오는 첫 클릭 때는 아직 스튜디오가 앞에 있다
+        window = self._text_of(fg if fg and self._pid_of(fg) == self.pid else self.hwnd) or self._text_of(self.hwnd)
+        combo = next((c for c in chain if c.control_type == "ComboBox"), None)
+        item = next((c for c in chain if c.control_type == "ListItem"), None)
+        recent = st["combo"] if st["combo"] and time.monotonic() - st["combo"][1] < 15 else None
+        st["combo"] = None
+        if item is not None and (combo is not None or recent is not None):
+            facts = self._facts_of(combo) if combo is not None else recent[0]
+            label = item.name or ""
+            self._put({"kind": "select", "el": facts, "value": label, "label": label,
+                       "window": recent[2] if recent and combo is None else window})
+            return
+        if combo is not None:
+            st["combo"] = (self._facts_of(combo), time.monotonic(), window)  # 펼치기만 한 것. 항목을 고르면 '선택'으로 남긴다
+            return
+        target = next((c for c, t in zip(chain, types) if t in CLICKABLE), None)
+        if target is None:
+            if types[0] in EDITABLE or types[0] not in KINDS or not (info.name or "").strip():
+                return  # 입력칸에 커서를 놓는 클릭, 빈 곳 클릭은 남기지 않는다
+            target = info
+        self._put({"kind": "click", "el": self._facts_of(target), "window": window})
+
+    def close(self) -> None:
+        self._stop.set()

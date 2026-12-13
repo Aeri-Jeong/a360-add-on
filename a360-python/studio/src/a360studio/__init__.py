@@ -11,4 +11,4 @@
 
 두 방식 모두 같은 녹화기(recorder.js)로 화면 이벤트를 받고, 같은 생성기(codegen)로 main.py를 만든다.
 """
-__version__ = "0.3.0"
+__version__ = "0.4.0"

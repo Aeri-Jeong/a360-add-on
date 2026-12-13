@@ -28,12 +28,21 @@
   <section class="home-grid">
     <form class="card" id="startForm" autocomplete="off">
       <label>과제 이름<input name="name" placeholder="예: 월말 청구서 다운로드" required></label>
-      <label>시작 주소<input name="url" placeholder="https://..." required></label>
+      <div class="seg" id="targetSeg" role="radiogroup" aria-label="업무 대상">
+        <label><input type="radio" name="target" value="web" checked><span>웹 화면 (브라우저)</span></label>
+        <label><input type="radio" name="target" value="desktop"><span>데스크톱 프로그램 (Windows)</span></label>
+      </div>
+      <label id="fldUrl">시작 주소<input name="url" placeholder="https://..." required></label>
+      <div id="fldDesk" hidden>
+        <label>창 제목 (일부) <small>이미 떠 있는 프로그램 창의 제목에 들어 있는 글자. 예: 메모장</small><input name="window" placeholder="예: 전표 입력"></label>
+        <label>실행 명령 <small>비우면 떠 있는 창에 붙습니다. 적으면 그 명령으로 프로그램을 먼저 실행합니다</small><input name="start" placeholder="예: notepad.exe"></label>
+        <p class="muted small">UI Automation으로 요소가 보이는 프로그램만 됩니다. 프로그램은 미리 켜 두고, 녹화 중에는 창을 가리지 마세요.</p>
+      </div>
       <label>시스템 이름 <small>셀렉터 이름 맨 앞에 붙습니다. 영어로 (예: ERP)</small><input name="system" placeholder="ERP" pattern="[A-Za-z][A-Za-z0-9_\-]*"></label>
       <label>저장할 폴더 <small>비우면 내 문서 아래 a360studio 폴더</small><input name="out" placeholder="C:\a360studio\과제이름"></label>
       <div class="modes">
         <button type="submit" class="mode" data-mode="record">
-          <span class="mode-ico">●</span><b>시연 녹화로 만들기</b><span>브라우저에서 업무를 한 번 해 보이면 그대로 기록합니다</span>
+          <span class="mode-ico">●</span><b>시연 녹화로 만들기</b><span>업무를 한 번 해 보이면 그대로 기록합니다</span>
         </button>
         <button type="submit" class="mode" data-mode="guide">
           <span class="mode-ico">✎</span><b>말로 지시해서 만들기</b><span>"로그인해줘"처럼 쓰면 한 단계씩 실행하고 확인합니다</span>
@@ -43,7 +52,7 @@
     <aside class="card soft">
       <h3>이렇게 만들어집니다</h3>
       <ol class="how">
-        <li>업무 화면용 브라우저가 따로 열립니다.</li>
+        <li>웹 화면은 업무용 브라우저가 따로 열리고, 데스크톱 프로그램은 떠 있는 창에 연결합니다.</li>
         <li>클릭, 입력, 선택이 단계별로 기록됩니다. 말로 지시할 때는 단계마다 맞는지 물어봅니다.</li>
         <li>비밀번호는 저장하지 않고 A360 Credential Vault에서 받도록 바뀝니다.</li>
         <li>'코드 만들기'를 누르면 과제 폴더(main.py, 셀렉터)가 생기고, 바로 시험 실행할 수 있습니다.</li>
@@ -64,7 +73,7 @@
     <!-- 녹화 -->
     <div id="panelRecord" class="card" hidden>
       <div class="rec"><span class="dot"></span>녹화 중</div>
-      <p>열린 브라우저에서 업무를 평소처럼 한 번 해 보이세요. 클릭, 글자 입력, 선택 상자, Enter가 왼쪽 목록에 바로 쌓입니다.</p>
+      <p><span class="where">열린 브라우저</span>에서 업무를 평소처럼 한 번 해 보이세요. 클릭, 글자 입력, 선택 상자, Enter가 왼쪽 목록에 바로 쌓입니다.</p>
       <p class="muted">비밀번호 칸의 값은 기록하지 않습니다.</p>
       <button class="primary big" id="btnRecDone">녹화 끝내고 코드 만들기</button>
     </div>
@@ -75,7 +84,7 @@
         <textarea id="askText" rows="2" placeholder="무엇을 할까요? 예: 아이디 칸에 입력하고 로그인해줘 / 이번 달로 조회해줘"></textarea>
         <button class="primary" id="btnAsk">보내기</button>
       </form>
-      <div class="hint">LLM 없이 하려면 오른쪽 '화면 요소'에서 고르거나, 브라우저에서 직접 한 뒤 <button class="link" id="btnManual">직접 조작을 단계로 넣기</button></div>
+      <div class="hint">LLM 없이 하려면 오른쪽 '화면 요소'에서 고르거나, <span class="where2">브라우저</span>에서 직접 한 뒤 <button class="link" id="btnManual">직접 조작을 단계로 넣기</button></div>
 
       <div id="cardPlan" class="card plan" hidden>
         <h3>이렇게 할게요</h3>
@@ -87,13 +96,13 @@
 
       <div id="cardConfirm" class="card confirm" hidden>
         <h3>이 단계가 맞나요?</h3>
-        <p class="muted">오른쪽 화면과 실제 브라우저를 보고 정해 주세요.</p>
+        <p class="muted">오른쪽 화면과 실제 <span class="where2">브라우저</span>를 보고 정해 주세요.</p>
         <label>단계 이름<input id="stepName"></label>
         <div class="row"><button class="primary" id="btnYes">맞아요, 단계에 넣기</button><button class="danger" id="btnNo">아니요, 버리고 되돌리기</button></div>
       </div>
 
       <div id="cardManual" class="card confirm" hidden>
-        <h3>브라우저에서 직접 조작하세요</h3>
+        <h3><span class="where2">브라우저</span>에서 직접 조작하세요</h3>
         <p class="muted">다 했으면 단계 이름을 적고 넣어 주세요.</p>
         <label>단계 이름<input id="manualName" value="직접 조작"></label>
         <div class="row"><button class="primary" id="btnManualYes">이 조작을 단계로 넣기</button><button class="ghost" id="btnManualNo">취소</button></div>
@@ -164,7 +173,7 @@
     </div>
     <div class="card">
       <h3>시험 실행</h3>
-      <p class="muted">새 브라우저로 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다.</p>
+      <p class="muted" id="testHint">새 브라우저로 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다.</p>
       <div id="testSecrets"></div>
       <button class="primary" id="btnTest">시험 실행</button>
       <ul class="test-list" id="testList"></ul>

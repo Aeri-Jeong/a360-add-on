@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .desk import is_win, title_of
 from .recording import Builder, candidates, fingerprint
 
 KEY_RE = re.compile(r"^[A-Za-z][\w-]*\.[\w-]+\.[\w-]+$")
@@ -41,6 +42,27 @@ API_GUIDE = """a360kit 과제 코드 규칙 (반드시 지킨다)
 - import 는 a360kit, pathlib, re, datetime, time, json, math 정도만. os.system, subprocess, eval, exec 금지.
 """
 
+API_GUIDE_DESKTOP = """a360kit 데스크톱 프로그램 과제 코드 규칙 (반드시 지킨다)
+- 맨 위: from a360kit import desktop, step, task, BusinessError 와 from a360kit.selectors import FileSelectorProvider, from pathlib import Path
+- @task 를 붙인 def run(ctx, inputs): 함수가 정확히 1개. 결과는 dict로 return.
+- 업무 단위마다 with step("이름"): 블록. 실패하면 어느 step에서 멈췄는지 기록된다.
+- selectors = FileSelectorProvider(Path(__file__).with_name("selectors.json"))
+  win = desktop.attach(ctx, title_re=WINDOW_TITLE_RE, start=START_CMD, selectors=selectors)  # 떠 있는 창에 붙는다
+  다른 창(대화 상자, 다음 화면 창)으로 넘어가면 win = desktop.attach(ctx, title_re="^창 제목$", selectors=selectors) 로 다시 잡는다.
+- 화면 요소는 '셀렉터 키'로만 가리킨다 (아래 목록에 있는 키만).
+  win.click(키), win.click(키, critical=True)  # 저장, 승인처럼 되돌릴 수 없는 클릭
+  win.type(키, 값)  # 입력칸에 값 넣기
+  win.text(키) -> 글자
+  win.locate(키) -> pywinauto 요소 (select("항목 글자"), type_keys("{ENTER}"), get_toggle_state(), item_count(), texts() 등)
+  win.keys("^s")  # 창에 단축키 보내기
+  win.expect(title="창 제목 일부", visible=키, value=(키, 값))  # 기대한 화면인지 확인. 창이나 화면이 바뀌는 조작 뒤에 넣는다
+- 웹용 기능(web.open, page.*)은 쓰지 않는다.
+- 입력값은 inputs["이름"] 또는 inputs.get("이름", 기본값). 로그인 ID와 비밀번호는 ctx.secret("시스템").user / .password. 값을 코드에 적지 않는다.
+- 업무상 정상적인 중단(데이터 없음 등)은 raise BusinessError("이유", code="NO_DATA").
+- 조건: if 문. 예외: try/except는 꼭 필요할 때만, 삼키지 말고 다시 raise. 화면이 늦게 뜨면 time.sleep 대신 win.expect(visible=키, timeout_s=초)로 기다린다.
+- import 는 a360kit, pathlib, re, datetime, time, json, math 정도만. os.system, subprocess, eval, exec 금지.
+"""
+
 ANSWER_FORMAT = """반드시 JSON 하나로만 답한다:
 {"code": "main.py 전체 내용", "inputs": {"입력 이름": "무슨 값인지 한 줄 설명"}, "notes": "사람이 확인할 점 (한국어, 짧게)",
  "questions": ["업무 설명이 부족해 정하지 못한 것이 있으면 질문"], "new_selectors": {"새 셀렉터 키": 실패 화면 요소 번호}}
@@ -50,10 +72,23 @@ SYSTEM_DRAFT = "너는 A360 RPA 업무를 Python(a360kit)으로 옮기는 개발
 SYSTEM_REPAIR = "너는 A360 RPA Python(a360kit) 과제 코드를 고치는 개발자다. 시험 실행에서 실패한 단계만 고치고, 잘 된 단계는 그대로 둔다.\n" + API_GUIDE + "\n" + ANSWER_FORMAT
 
 
+_ROLE_DRAFT = "너는 A360 RPA 업무를 Python(a360kit)으로 옮기는 개발자다. 사람이 시연한 조작 기록과 업무 설명을 보고 과제 코드 전체를 쓴다.\n"
+_ROLE_REPAIR = "너는 A360 RPA Python(a360kit) 과제 코드를 고치는 개발자다. 시험 실행에서 실패한 단계만 고치고, 잘 된 단계는 그대로 둔다.\n"
+
+
+def system_for(kind: str, desktop: bool = False) -> str:
+    """LLM에게 주는 규칙. kind: draft(초안) | repair(고치기). 데스크톱 프로그램 과제는 규칙이 다르다."""
+    if not desktop:
+        return SYSTEM_DRAFT if kind == "draft" else SYSTEM_REPAIR
+    return (_ROLE_DRAFT if kind == "draft" else _ROLE_REPAIR) + API_GUIDE_DESKTOP + "\n" + ANSWER_FORMAT
+
+
 # ---- 질문 만들기 ---------------------------------------------------------------------
 def _element_line(key: str, sel: dict[str, Any]) -> str:
     fp = sel.get("fingerprint") or {}
     parts = [f"{k}={fp[k]!r}" for k in ("tag", "role", "label", "text", "placeholder", "name") if fp.get(k)]
+    if fp.get("type") == "password":
+        parts.append("비밀번호 칸")
     if fp.get("tag") == "select":
         parts = [p for p in parts if not p.startswith("text=")]
     return f"- {key}: " + ", ".join(parts)
@@ -77,8 +112,11 @@ def _action_line(i: int, a: dict[str, Any], input_names: dict[str, str]) -> str:
         line = f"{i}. 화면 확인 글자 {a.get('text')!r}"
     else:
         line = f"{i}. {do} {key}"
+    if do == "goto" and is_win(a.get("url")):
+        line = f"{i}. 창이 바뀜 -> '{title_of(a['url'])}'"
     if a.get("url_after"):
-        line += f" -> 다음 화면 {re.sub(r'^https?://[^/]+', '', a['url_after'])}"
+        nxt = a["url_after"]
+        line += f" -> 다음 창 '{title_of(nxt)}'" if is_win(nxt) else f" -> 다음 화면 {re.sub(r'^https?://[^/]+', '', nxt)}"
     if a.get("step"):
         line += f"   [단계: {a['step']}]"
     return line
@@ -87,7 +125,7 @@ def _action_line(i: int, a: dict[str, Any], input_names: dict[str, str]) -> str:
 def input_names_from_code(code: str) -> dict[str, str]:
     """생성된 main.py에서 셀렉터 키 -> 입력 이름을 읽는다 (page.fill(키, inputs['이름']))."""
     out: dict[str, str] = {}
-    for m in re.finditer(r"""page\.(?:fill|locate)\(\s*'([^']+)'.*?inputs\['([^']+)'\]""", code):
+    for m in re.finditer(r"""(?:page|win)\.(?:fill|locate|type)\(\s*'([^']+)'.*?inputs\['([^']+)'\]""", code):
         out.setdefault(m.group(1), m.group(2))
     return out
 
@@ -95,7 +133,8 @@ def input_names_from_code(code: str) -> dict[str, str]:
 def draft_prompt(description: str, b: Builder, code: str, system: str) -> str:
     names = input_names_from_code(code)
     lines = ["업무 설명 (사람이 쓴 것):", description.strip() or "(설명 없음. 시연한 그대로 옮기되 화면 확인을 넣는다)", "",
-             f"시스템 이름: {system}  (ctx.secret({system!r}))", f"시작 주소: {b.start_url}", "",
+             f"시스템 이름: {system}  (ctx.secret({system!r}))",
+             f"대상: 데스크톱 프로그램, 처음 창 제목 '{title_of(b.start_url)}'" if is_win(b.start_url) else f"시작 주소: {b.start_url}", "",
              "시연한 조작 (넣은 값은 보안상 빼고, 어느 입력으로 받을지만 적음):"]
     lines += [_action_line(i, a, names) for i, a in enumerate(b.actions, 1)]
     lines += ["", "쓸 수 있는 셀렉터 키와 요소 특징:"] + [_element_line(k, v) for k, v in b.selectors.items()]
@@ -165,8 +204,8 @@ def validate(code: str, selector_keys: set[str], task_dir: Path, system: str | N
             if node.value.split(".")[0] in prefixes and node.value not in selector_keys:
                 errors.append(f"셀렉터 목록에 없는 키: {node.value}")
     errors += _regulation(code, task_dir)
-    if "page.expect(" not in code:
-        warns.append("화면 확인(page.expect)이 하나도 없습니다")
+    if ".expect(" not in code:
+        warns.append("화면 확인(expect)이 하나도 없습니다")
     return list(dict.fromkeys(errors)), warns
 
 

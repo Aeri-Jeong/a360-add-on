@@ -12,6 +12,8 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+from .desk import is_win, title_of, uia_candidates
+
 _SLUG = re.compile(r"[^\w-]+", re.UNICODE)
 _TEXTLIKE = {"", "text", "password", "email", "number", "search", "tel", "url", "date", "datetime-local",
              "month", "time", "week"}
@@ -28,11 +30,15 @@ def slug(text: Any, default: str = "x") -> str:
 
 
 def screen_of(url: str) -> str:
+    if is_win(url):  # 데스크톱: 창 제목이 화면 이름
+        return slug(title_of(url), "main")
     path = [p for p in urlparse(url or "").path.split("/") if p]
     return slug(path[-1].rsplit(".", 1)[0] if path else "main", "main")
 
 
 def system_slug(system: str | None, url: str) -> str:
+    if is_win(url) and not system:
+        return "APP"
     s = slug(system or (urlparse(url or "").hostname or "").split(".")[0], "")
     if not s or not s[0].isascii() or not s[0].isalpha():
         s = "SYSTEM" if not s else "S_" + s
@@ -41,6 +47,8 @@ def system_slug(system: str | None, url: str) -> str:
 
 def candidates(facts: dict[str, Any]) -> list[dict[str, str]]:
     """1순위부터: 고유한 css(id, data-test, name...) -> xpath -> 보이는 글자."""
+    if facts.get("uia"):
+        return uia_candidates(facts)
     out: list[dict[str, str]] = []
     if facts.get("css"):
         out.append({"type": "css", "value": facts["css"]})
@@ -72,7 +80,11 @@ class Builder:
     # ---- 셀렉터 키 ----------------------------------------------------------
     def key_for(self, facts: dict[str, Any], url: str) -> str:
         screen = screen_of(url)
-        ident = (screen, facts.get("css") or facts.get("xpath") or repr(sorted(fingerprint(facts).items())))
+        uia = facts.get("uia")
+        if uia and (uia.get("auto_id") or uia.get("title")):  # 몇 번째인지(index)는 읽는 방법에 따라 없을 수 있어 뺀다
+            uia = {k: v for k, v in uia.items() if k != "index"}
+        ident = (screen, repr(sorted(uia.items())) if uia else
+                 facts.get("css") or facts.get("xpath") or repr(sorted(fingerprint(facts).items())))
         if ident in self._ids:
             return self._ids[ident]
         sys_ = system_slug(self.system, url)

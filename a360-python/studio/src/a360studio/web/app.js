@@ -58,7 +58,7 @@
 
   function render(prev) {
     const p = S.project;
-    $("projName").textContent = p ? `${p.name} · ${p.mode === "record" ? "시연 녹화" : "말로 지시하기"}` : "";
+    $("projName").textContent = p ? `${p.name} · ${p.mode === "record" ? "시연 녹화" : "말로 지시하기"}${p.target === "desktop" ? " · 데스크톱" : ""}` : "";
     $("btnNew").hidden = !p;
     $("busy").hidden = !S.busy;
     $("busyText").textContent = S.busy || "";
@@ -84,6 +84,9 @@
 
   function renderWork() {
     const rec = S.project.mode === "record";
+    const desk = S.project.target === "desktop";
+    document.querySelectorAll(".where").forEach((e) => (e.textContent = desk ? "연결한 프로그램 창" : "열린 브라우저"));
+    document.querySelectorAll(".where2").forEach((e) => (e.textContent = desk ? "프로그램" : "브라우저"));
     $("panelRecord").hidden = !rec || S.phase === "done";
     $("panelGuide").hidden = rec;
     $("btnUndo").hidden = rec;
@@ -151,6 +154,9 @@
   }
 
   function renderResult() {
+    $("testHint").textContent = S.project && S.project.target === "desktop"
+      ? "프로그램을 처음 화면으로 돌려 놓은 뒤 누르세요. 실제 프로그램에서 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다."
+      : "새 브라우저로 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다.";
     const r = S.result;
     $("resDir").textContent = r.dir;
     $("resTodos").innerHTML = (r.todos || []).map((t) => `<li>확인 필요: ${esc(t)}</li>`).join("");
@@ -209,9 +215,19 @@
     ev.preventDefault();
     const fd = new FormData($("startForm"));
     lastShot = 0;
-    cmd("start", { name: fd.get("name"), url: fd.get("url"), system: fd.get("system"), out: fd.get("out"), mode: startMode });
+    cmd("start", { name: fd.get("name"), url: fd.get("url"), system: fd.get("system"), out: fd.get("out"), mode: startMode,
+                   target: fd.get("target"), window: fd.get("window"), start: fd.get("start") });
     show("work");
   });
+
+  const syncTarget = () => {
+    const desk = $("startForm").elements.target.value === "desktop";
+    $("fldUrl").hidden = desk;
+    $("fldDesk").hidden = !desk;
+    $("startForm").elements.url.required = !desk;
+  };
+  document.querySelectorAll("#targetSeg input").forEach((r) => r.addEventListener("change", syncTarget));
+  syncTarget();
 
   $("btnRecDone").onclick = () => cmd("save");
   $("askForm").addEventListener("submit", (ev) => { ev.preventDefault(); sendAsk(); });
