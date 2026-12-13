@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import collections
 import io
+import os
 import json
 import re
 import threading
@@ -150,7 +151,7 @@ class DesktopHub:
     def add(self, name: str, path: str) -> None:
         """프로그램을 등록한다. 떠 있으면 그 창에 붙고, 없으면 실행한다."""
         self.b.add_app(name, path)
-        self.titles[name] = self.b.window_title(name)
+        self.titles[name] = getattr(self.b, "screen_title", self.b.window_title)(name)
         self._nav(name)
 
     def names(self) -> list[str]:
@@ -184,7 +185,7 @@ class DesktopHub:
     def sync_titles(self) -> None:
         for app in list(self.titles):
             try:
-                title = self.b.window_title(app)
+                title = getattr(self.b, "screen_title", self.b.window_title)(app)
             except Exception:
                 continue
             if title and title != self.titles[app]:
@@ -260,8 +261,10 @@ class _App:
     def __init__(self, name: str, path: str):
         self.name, self.path = name, path
         self.exe = path.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+        self.exes: set[str] = {self.exe}  # 실행 파일과 실제 창의 프로세스 이름이 다른 프로그램은 여기에 더한다
         self.pids: set[int] = set()
         self.hwnd: Any = None
+        self.screen: str = ""  # 이 창을 처음 잡았을 때의 제목. 같은 창의 제목만 바뀐 것(저장 안 됨 표시 등)은 화면이 바뀐 것으로 치지 않는다
         self.sent_title: str | None = None
         self.wrappers: list[Any] = []
 
@@ -316,6 +319,10 @@ class UiaBackend:
         k.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
         k.CreateToolhelp32Snapshot.restype = wt.HANDLE
         k.CloseHandle.argtypes = [wt.HANDLE]
+        k.ProcessIdToSessionId.argtypes = [wt.DWORD, ctypes.POINTER(wt.DWORD)]
+        k.ProcessIdToSessionId.restype = wt.BOOL
+        k.GetCurrentProcessId.argtypes = []
+        k.GetCurrentProcessId.restype = wt.DWORD
 
         class PROCESSENTRY32W(ctypes.Structure):
             _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD),
@@ -350,17 +357,27 @@ class UiaBackend:
 
     def _refresh_pids(self) -> None:
         procs = self._processes()
-        for app in self._apps.values():
-            app.pids = {pid for pid, exe in procs.items() if exe == app.exe}
+        mine = self._session_of(self._kernel32.GetCurrentProcessId())
+        for app in list(self._apps.values()):
+            # 원격 접속 서버에서는 다른 사람이 띄운 같은 프로그램도 보인다. 내 접속(세션)의 것만 센다
+            app.pids = {pid for pid, exe in procs.items()
+                        if exe in app.exes and (mine is None or self._session_of(pid) in (None, mine))}
         self._pid_t = time.monotonic()
 
+    def _session_of(self, pid: int) -> int | None:
+        sid = self._wt.DWORD(0)
+        try:
+            return int(sid.value) if self._kernel32.ProcessIdToSessionId(int(pid), self._ctypes.byref(sid)) else None
+        except Exception:
+            return None
+
     def _app_of_pid(self, pid: int) -> _App | None:
-        for app in self._apps.values():
+        for app in list(self._apps.values()):
             if pid in app.pids:
                 return app
         if pid and time.monotonic() - self._pid_t > 1.0:  # 새로 뜬 프로세스일 수 있다 (1초에 한 번만 다시 센다)
             self._refresh_pids()
-            for app in self._apps.values():
+            for app in list(self._apps.values()):
                 if pid in app.pids:
                     return app
         return None
@@ -397,6 +414,33 @@ class UiaBackend:
         wins.sort(key=lambda w: not (w.window_text() or "").strip())
         return wins[0] if wins else None
 
+    def _visible_handles(self) -> set[Any]:
+        from pywinauto import Desktop
+
+        try:
+            return {w.handle for w in Desktop(backend="uia").windows(visible_only=True)}
+        except Exception:
+            return set()
+
+    def _adopt_new_window(self, app: _App, before: set[Any]) -> Any:
+        from pywinauto import Desktop
+
+        procs = self._processes()
+        me = self._kernel32.GetCurrentProcessId()
+        taken = {e for o in self._apps.values() if o is not app for e in o.exes}
+        for w in Desktop(backend="uia").windows(visible_only=True):
+            try:
+                pid = w.process_id()
+                exe = procs.get(pid)
+                if w.handle in before or pid == me or not exe or exe in taken or not (w.window_text() or "").strip():
+                    continue
+            except Exception:
+                continue
+            app.exes.add(exe)
+            self._refresh_pids()
+            return w
+        return None
+
     def add_app(self, name: str, path: str) -> None:
         from pywinauto import Application
 
@@ -406,21 +450,35 @@ class UiaBackend:
         app = _App(name, path)
         if not app.exe.endswith(".exe"):
             raise ValueError(f"실행 파일(.exe) 경로가 아닙니다: {path}")
+        if any(o.exe == app.exe for o in self._apps.values()):
+            raise ValueError(f"같은 프로그램({app.exe})이 이미 대상에 있습니다")
         self._apps[name] = app
         try:
             self._refresh_pids()
+            before = self._visible_handles()
+            started = False
             if not app.pids:  # 떠 있지 않으면 실행한다
-                Application(backend="uia").start(f'"{path}"', timeout=self.timeout)
-            end = time.monotonic() + self.timeout
+                Application(backend="uia").start(f'"{path}"', timeout=self.timeout, work_dir=os.path.dirname(path) or None)
+                started = True
+            t0 = time.monotonic()
             win = None
             while win is None:
                 self._refresh_pids()
                 win = self._find_window(app) if app.pids else None
+                waited = time.monotonic() - t0
+                if win is None and not started and waited > 4:
+                    # 프로세스는 있는데 창이 없다 (알림 영역에만 있거나 끝나다 만 프로세스). 새로 실행한다
+                    Application(backend="uia").start(f'"{path}"', timeout=self.timeout, work_dir=os.path.dirname(path) or None)
+                    started, t0 = True, time.monotonic()
+                elif win is None and started and waited > 6:
+                    # 실행 파일과 실제 창의 프로세스가 다른 프로그램 (예: 새 메모장): 실행 뒤 새로 뜬 창을 이 프로그램으로 본다
+                    win = self._adopt_new_window(app, before)
                 if win is None:
-                    if time.monotonic() > end:
+                    if waited > self.timeout:
                         raise LookupError(f"'{app.exe}'의 창을 찾지 못했습니다. 프로그램이 켜져서 창이 보이는지 확인해 주세요")
                     time.sleep(0.5)
             app.hwnd = win.handle
+            app.screen = self._text_of(app.hwnd)
         except Exception:
             self._apps.pop(name, None)
             raise
@@ -438,6 +496,7 @@ class UiaBackend:
             if win is None:
                 raise LookupError(f"'{app.name}' 프로그램 창이 닫혔습니다")
             app.hwnd = win.handle
+            app.screen = self._text_of(app.hwnd)
         return UIAWrapper(UIAElementInfo(app.hwnd))
 
     def window_title(self, name: str) -> str:
@@ -448,6 +507,16 @@ class UiaBackend:
             except Exception:
                 return ""
         return self._text_of(app.hwnd)
+
+    def screen_title(self, name: str) -> str:
+        """화면 이름으로 쓰는 제목: 지금 창을 처음 잡았을 때의 제목. 같은 창의 제목이 바뀌어도 그대로다."""
+        app = self._apps[name]
+        if not app.hwnd or not self._user32.IsWindow(app.hwnd):
+            try:
+                self._win(app)
+            except Exception:
+                return ""
+        return app.screen or self._text_of(app.hwnd)
 
     def alive(self, name: str) -> bool:
         self._refresh_pids()
@@ -472,12 +541,21 @@ class UiaBackend:
                 ct, cls = info.control_type, info.class_name or ""
             except Exception:
                 continue
+            try:  # pywinauto는 보이는 요소만 놓고 found_index를 센다. 같은 방법으로 센다
+                if not info.visible:
+                    continue
+            except Exception:
+                continue
             idx = counts.get((ct, cls), 0)
             counts[(ct, cls)] = idx + 1
             if ct not in KINDS:
                 continue
-            out.append((w, make_facts(ct, info.name or "", info.automation_id or "", cls,
-                                      password=ct in EDITABLE and self._is_password(info), index=idx if cls else None)))
+            secret = ct in EDITABLE and self._is_password(info)
+            name = info.name or ""
+            if ct in EDITABLE and name and (secret or self._value(info) == name[:MAX_VALUE]):
+                name = ""  # 이름 자리에 넣은 값을 돌려주는 프로그램이 있다. 값은 이름으로 쓰지 않는다 (LLM에도 안 감)
+            out.append((w, make_facts(ct, name, info.automation_id or "", cls,
+                                      password=secret, index=idx if cls else None)))
         return out
 
     def _index_of(self, info: Any, app: _App) -> int | None:
@@ -487,9 +565,14 @@ class UiaBackend:
         ct, cls = info.control_type, info.class_name
         if not cls or not app.hwnd:
             return None
-        for i, e in enumerate(UIAElementInfo(app.hwnd).descendants(control_type=ct, class_name=cls)):
+        i = 0
+        for e in UIAElementInfo(app.hwnd).descendants(control_type=ct, class_name=cls):
             if e == info:
                 return i
+            try:
+                i += 1 if e.visible else 0  # 보이는 것만 센다 (pywinauto의 found_index와 같게)
+            except Exception:
+                pass
         return None
 
     def elements(self, name: str) -> list[dict[str, Any]]:
@@ -618,15 +701,15 @@ class UiaBackend:
                 if enter and not was_enter and f["edit"]:
                     self._read_focus(st)
                     self._put(f["app"], {"kind": "press", "el": f["facts"], "key": "Enter",
-                                         "window": self._text_of(f["app"].hwnd)})
+                                         "window": f["app"].screen})
                 if f["secret"] and not f["typed"] and any(
                         self._key(vk) for vk in (*range(0x30, 0x5B), *range(0x60, 0x70), *range(0xBA, 0xE0))):
                     f["typed"] = True  # 비밀번호 칸: 값은 읽지 않고 '무언가 넣었다'는 것만 남긴다
                     self._put(f["app"], {"kind": "input", "el": f["facts"], "value": None, "secret": True,
-                                         "window": self._text_of(f["app"].hwnd)})
+                                         "window": f["app"].screen})
         if st["n"] % 6 == 0:
+            self._check_focus(st)  # 친 글자를 먼저 남기고 (치는 순간 제목이 바뀌는 프로그램이 있다)
             self._check_window()
-            self._check_focus(st)
 
     def _check_window(self) -> _App | None:
         fg = self._user32.GetForegroundWindow()
@@ -636,10 +719,11 @@ class UiaBackend:
         title = self._text_of(fg)
         if not title:
             return app  # 제목 없는 창(시작 그림, 작은 알림)은 화면으로 치지 않는다
-        app.hwnd = fg
-        if title != app.sent_title:  # 창이 바뀌었거나 같은 창의 제목이 바뀐 때만 알린다
-            app.sent_title = title
-            self._put(app, {"kind": "window", "title": title})
+        if fg != app.hwnd or not app.screen:  # 다른 창으로 바뀐 때만 화면이 바뀐 것으로 본다
+            app.hwnd, app.screen, app.sent_title = fg, title, None
+        if app.sent_title != app.screen:
+            app.sent_title = app.screen
+            self._put(app, {"kind": "window", "title": app.screen})
         return app
 
     def _value(self, info: Any) -> str | None:
@@ -691,7 +775,7 @@ class UiaBackend:
         v = self._value(f["info"])
         if v is not None and v != f["last"]:
             f["last"] = v
-            self._put(f["app"], {"kind": "input", "el": f["facts"], "value": v, "window": self._text_of(f["app"].hwnd)})
+            self._put(f["app"], {"kind": "input", "el": f["facts"], "value": v, "window": f["app"].screen})
 
     def _on_click(self, st: dict[str, Any]) -> None:
         from pywinauto.uia_element_info import UIAElementInfo
@@ -711,8 +795,7 @@ class UiaBackend:
                 break
             chain.append(parent)
         types = [c.control_type for c in chain]
-        fg = self._user32.GetForegroundWindow()  # 다른 창에서 넘어오는 첫 클릭 때는 아직 그 창이 앞에 있다
-        window = (self._text_of(fg) if fg and self._pid_of(fg) in app.pids else "") or self._text_of(app.hwnd)
+        window = app.screen or self._text_of(app.hwnd)
         combo = next((c for c in chain if c.control_type == "ComboBox"), None)
         item = next((c for c in chain if c.control_type == "ListItem"), None)
         recent = st["combo"] if st["combo"] and time.monotonic() - st["combo"][1] < 15 and st["combo"][3] is app else None

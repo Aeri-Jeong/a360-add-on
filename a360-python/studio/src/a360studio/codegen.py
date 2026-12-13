@@ -46,10 +46,8 @@ Path(os.environ["A360PY_OUT"]).write_text(json.dumps(res, ensure_ascii=False), e
 def _url_part(url: str, prev_url: str | None) -> str:
     """page.expect(url=...)에 넣을 부분. 주소 전체 대신 경로만 써서 서버 주소가 바뀌어도 맞게 한다."""
     u = urlparse(url)
-    part = u.path or "/"
-    if prev_url and urlparse(prev_url).path == u.path and u.query:
-        part += "?" + u.query
-    return part
+    # 주소 뒤의 ?검색어=값 부분은 넣지 않는다. 사람이 넣은 값이 들어 있을 수 있고 실행 때마다 달라진다
+    return u.path or "/"
 
 
 def _input_name(key: str, used: dict[str, int]) -> str:
@@ -116,8 +114,8 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
         opened.append(n)
 
     def attach(n: str, title: str) -> None:
-        emit(f"{var[n]} = desktop.attach(ctx, path={const[n]}, title_re={_title_re(title)!r}, selectors=selectors)"
-             "  # 이 창으로 넘어갔는지")
+        emit(f"{var[n]} = desktop.attach(ctx, path={const[n]}, title_re={_title_re(title)!r}, launch=False, "
+             "selectors=selectors)  # 이 창으로 넘어갔는지 (프로그램을 새로 실행하지는 않는다)")
 
     groups: list[tuple[str, list[dict[str, Any]]]] = []
     loc = dict(cur)
@@ -188,6 +186,8 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
                     args = ([f"url={a['url']!r}"] if a.get("url") else []) + ([f"text={a['text']!r}"] if a.get("text") else [])
                     if args:
                         emit(f"{v}.expect({', '.join(args)})")
+            if a.get("dialog"):
+                emit(f"# 여기서 사이트가 알림/확인 창을 띄웠다: {a['dialog']!r}. 실행 때 자동으로 '확인'을 누른다")
             after = a.get("url_after")
             if after and is_desk(n) and after != cur[n]:
                 attach(n, title_of(after))
@@ -306,6 +306,8 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
                     args.append(f"text={a['text']!r}")
                 if args:
                     emit(f"page.expect({', '.join(args)})")
+            if a.get("dialog"):
+                emit(f"# 여기서 사이트가 알림/확인 창을 띄웠다: {a['dialog']!r}. 실행 때 자동으로 '확인'을 누른다")
             if a.get("url_after") and a["url_after"].split("#")[0] != cur_url.split("#")[0]:
                 emit(f"page.expect(url={_url_part(a['url_after'], cur_url)!r})  # 기대한 화면으로 넘어갔는지")
                 cur_url = a["url_after"]
@@ -352,7 +354,15 @@ def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: st
             else:
                 shutil.copy2(item, out_dir / item.name)
     src, inputs, todos = render(b, mode=mode, task_name=task_name, targets=targets)
-    (out_dir / "main.py").write_text(src, encoding="utf-8")
+    main = out_dir / "main.py"
+    if main.exists() and main.read_text(encoding="utf-8") != src:
+        # 다시 만들면 main.py를 덮어쓴다. LLM이 쓴 코드나 사람이 고친 코드가 사라지지 않게 이전 것을 남긴다
+        hist = out_dir / ".studio" / "history"
+        hist.mkdir(parents=True, exist_ok=True)
+        import time as _time
+        shutil.copy2(main, hist / f"main_{_time.strftime('%Y%m%d_%H%M%S')}_before_rebuild.py")
+        todos.append("main.py를 새로 만들었습니다. 이전 코드(LLM이 쓴 것 포함)는 .studio/history 폴더에 남겼습니다")
+    main.write_text(src, encoding="utf-8")
     (out_dir / "pyrunner_run.py").write_text(PYRUNNER_BRIDGE, encoding="utf-8")
     (out_dir / "selectors.json").write_text(json.dumps(b.selectors, ensure_ascii=False, indent=2), encoding="utf-8")
     sys_name = next(iter(b.selectors)).split(".")[0] if b.selectors else "SYSTEM"

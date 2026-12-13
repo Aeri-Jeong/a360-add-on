@@ -22,26 +22,74 @@ from .selectors import SelectorProvider, to_playwright
 _STORE_KEY = re.compile(r"^[A-Za-z][\w-]*\.[\w-]+\.[\w-]+$")
 
 
+def default_timeout_ms() -> int:
+    """요소나 화면을 기다리는 기본 시간. 느린 사내 시스템이면 Runner 환경 변수 A360KIT_TIMEOUT_MS로 늘린다."""
+    try:
+        return max(500, int(os.environ.get("A360KIT_TIMEOUT_MS", "15000")))
+    except ValueError:
+        return 15000
+
+
+def _watch_dialogs(ctx: TaskContext, raw: Any) -> None:
+    """사이트가 띄우는 알림/확인 창(alert, confirm)에 답한다.
+
+    아무것도 안 하면 Playwright가 '취소'로 닫아서 "저장하시겠습니까?"가 조용히 취소된다.
+    기본은 '확인'. 환경 변수 A360KIT_DIALOGS=dismiss면 '취소'. 뜬 창의 글은 로그(dialog)에 남는다.
+    """
+    def on_dialog(dialog: Any) -> None:
+        accept = os.environ.get("A360KIT_DIALOGS", "accept").lower() != "dismiss"
+        try:
+            ctx.log.info("dialog", type=dialog.type, message=dialog.message, answer="accept" if accept else "dismiss")
+            dialog.accept() if accept else dialog.dismiss()
+        except Exception:
+            pass
+
+    raw.on("dialog", on_dialog)
+
+
 class Page:
     def __init__(self, ctx: TaskContext, raw: Any, selectors: SelectorProvider | None):
         self.ctx, self.raw, self.selectors = ctx, raw, selectors
 
-    def locate(self, key_or_selector: str, timeout_ms: int = 5000, critical: bool = False):
-        """저장소 키면 후보를 순서대로 시도하고, 아니면 Playwright 셀렉터로 그대로 쓴다."""
+    def locate(self, key_or_selector: str, timeout_ms: int | None = None, critical: bool = False):
+        """저장소 키면 후보 중 화면에 보이는 것을 고르고, 아니면 Playwright 셀렉터로 그대로 쓴다.
+
+        timeout_ms를 안 주면 기본 대기 시간(환경 변수 A360KIT_TIMEOUT_MS, 기본 15초)만큼 기다린다.
+        후보를 차례로 나눠 기다리지 않고, 전체 시간 동안 모든 후보를 같이 지켜본다 (느린 화면에서 헛되이 실패하지 않게).
+        """
+        import time as _t
+
         if self.selectors is None or not _STORE_KEY.match(key_or_selector):
             return self.raw.locator(key_or_selector)
+        if timeout_ms is None:
+            timeout_ms = default_timeout_ms()
         entry = self.selectors.get(key_or_selector)
-        per_try = max(500, timeout_ms // max(1, len(entry.candidates)))
-        for i, cand in enumerate(entry.candidates):
-            loc = self.raw.locator(to_playwright(cand))
-            try:
-                loc.first.wait_for(state="visible", timeout=per_try)
-            except Exception:
-                continue
-            if i > 0:  # 1순위 셀렉터가 깨졌다는 신호. 셀렉터 저장소 갱신 후보로 기록
-                self.ctx.log.warning("selector_fallback", key=entry.key, used=cand, rank=i)
-                self._report(entry.key, "fallback", {"rank": i, "used": cand, "url": self.raw.url})
-            return loc.first
+        locs = [self.raw.locator(to_playwright(c)).first for c in entry.candidates]
+        deadline = _t.monotonic() + timeout_ms / 1000
+
+        def seen() -> int | None:
+            for i, loc in enumerate(locs):
+                try:
+                    if loc.is_visible():
+                        return i
+                except Exception:
+                    continue
+            return None
+
+        while True:
+            i = seen()
+            if i is not None and i > 0:  # 화면이 그려지는 중일 수 있다. 잠깐 뒤 1순위가 보이는지 한 번 더 본다
+                _t.sleep(0.3)
+                i = seen() or i
+            if i is not None:
+                if i > 0:  # 1순위 셀렉터가 깨졌다는 신호. 셀렉터 저장소 갱신 후보로 기록
+                    cand = entry.candidates[i]
+                    self.ctx.log.warning("selector_fallback", key=entry.key, used=cand, rank=i)
+                    self._report(entry.key, "fallback", {"rank": i, "used": cand, "url": self.raw.url})
+                return locs[i]
+            if _t.monotonic() >= deadline:
+                break
+            _t.sleep(0.1)
         return self._heal(entry, critical)
 
     def _heal(self, entry: Any, critical: bool):
@@ -71,7 +119,7 @@ class Page:
                 "repo": os.environ.get("A360KIT_REPO") or self.ctx.task_name, "tag": os.environ.get("A360KIT_TAG")})
 
     def expect(self, *, url: str | None = None, title: str | None = None, text: str | None = None,
-               visible: str | None = None, value: tuple[str, str] | None = None, timeout_ms: int = 5000) -> None:
+               visible: str | None = None, value: tuple[str, str] | None = None, timeout_ms: int | None = None) -> None:
         """지금 화면이 기대한 화면인지 확인한다. 아니면 ScreenMismatchError로 그 자리에서 멈춘다.
 
         앞 단계에서 잘못 선택해 엉뚱한 화면으로 들어온 채 몇 줄 뒤에서 엉뚱한 오류가 나는 것을 막는다.
@@ -87,6 +135,8 @@ class Page:
         def match(want: str, got: str) -> bool:
             return bool(re.search(want[3:], got)) if want.startswith("re:") else want in got
 
+        if timeout_ms is None:
+            timeout_ms = default_timeout_ms()
         deadline = _t.monotonic() + timeout_ms / 1000
         while True:
             problems: list[str] = []
@@ -131,20 +181,49 @@ class Page:
         except Exception:
             return ""
 
-    def click(self, key: str, critical: bool = False, **kw: Any) -> None:
+    def click(self, key: str, critical: bool = False, timeout_ms: int | None = None, **kw: Any) -> None:
         """critical=True: 제출, 승인처럼 되돌릴 수 없는 클릭. 자동 복구 기준이 더 엄격해진다."""
-        self.locate(key, critical=critical).click(**kw)
+        self.locate(key, timeout_ms=timeout_ms, critical=critical).click(**kw)
 
-    def fill(self, key: str, value: str, **kw: Any) -> None:
-        self.locate(key).fill(value, **kw)
+    def fill(self, key: str, value: str, timeout_ms: int | None = None, **kw: Any) -> None:
+        loc = self.locate(key, timeout_ms=timeout_ms)
+        try:
+            loc.fill(value, **kw)
+        except Exception as exc:
+            # Playwright 오류 글에는 넣으려던 값이 그대로 들어간다 (비밀번호일 수 있다). 값은 빼고 다시 알린다.
+            first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            if value:
+                first = first.replace(str(value), "***")
+            raise RuntimeError(f"'{key}' 칸에 값을 넣지 못했습니다: {first}") from None
 
-    def text(self, key: str) -> str:
-        return self.locate(key).inner_text()
+    def text(self, key: str, timeout_ms: int | None = None) -> str:
+        return self.locate(key, timeout_ms=timeout_ms).inner_text()
+
+    def exists(self, key: str, timeout_ms: int = 2000) -> bool:
+        """이 요소가 화면에 보이는지 (없어도 오류를 내지 않는다). '결과가 없으면 ...' 같은 갈림에 쓴다."""
+        import time as _t
+
+        if self.selectors is None or not _STORE_KEY.match(key):
+            locs = [self.raw.locator(key).first]
+        else:
+            locs = [self.raw.locator(to_playwright(c)).first for c in self.selectors.get(key).candidates]
+        deadline = _t.monotonic() + timeout_ms / 1000
+        while True:
+            for loc in locs:
+                try:
+                    if loc.is_visible():
+                        return True
+                except Exception:
+                    pass
+            if _t.monotonic() >= deadline:
+                return False
+            _t.sleep(0.1)
 
     def new_tab(self, url: str | None = None) -> "Page":
         """같은 브라우저에 새 탭을 연다 (로그인 상태를 같이 쓴다). 여러 사이트를 오가는 과제에서 사이트마다 탭 하나."""
         raw = self.raw.context.new_page()
         page = Page(self.ctx, raw, self.selectors)
+        _watch_dialogs(self.ctx, raw)
         n = sum(1 for k in self.ctx._probes if k.startswith("web")) + 1
 
         def capture(c: TaskContext, step_name: str) -> list[Path]:
@@ -199,6 +278,7 @@ def open(ctx: TaskContext, url: str | None = None, *, selectors: SelectorProvide
         bctx.tracing.start(screenshots=True, snapshots=True, sources=False)
     raw = bctx.new_page()
     page = Page(ctx, raw, selectors)
+    _watch_dialogs(ctx, raw)
 
     def capture(c: TaskContext, step_name: str) -> list[Path]:
         safe = "".join(ch if ch.isalnum() else "_" for ch in step_name)[:40]

@@ -230,15 +230,27 @@ class Workshop:
     def _plan(self, actions: list[dict[str, Any]], name: str, planned: list[dict[str, Any]], say: str = "") -> dict[str, Any]:
         by_idx = {e["idx"]: e for e in planned}
         return {"name": name, "say": say, "actions": actions, "planned": planned,
+                "target": getattr(self.s, "active", None),  # 이 계획을 세운 대상. 실행은 반드시 여기서 한다
                 "desc": [plan_text(a, by_idx) for a in actions], "needs": needs_of(actions, by_idx)}
 
     def plan_direct(self, actions: list[dict[str, Any]], name: str) -> dict[str, Any]:
         return self._plan(actions, name, self.last_list or self.elements())
 
+    def _use(self, target: str | None) -> None:
+        """계획을 세웠거나 실행한 대상으로 돌아간다 (그 사이 사람이 다른 대상을 골랐어도 엉뚱한 곳을 누르지 않게)."""
+        if target and hasattr(self.s, "use") and getattr(self.s, "active", None) != target:
+            self.s.use(target)
+            self.last_list = []
+
     def question(self, instruction: str) -> tuple[str, str, list[dict[str, Any]]]:
         planned = self.elements()
-        return SYSTEM_DESKTOP if self.is_desktop else SYSTEM, build_prompt(instruction, self._loc(), self.s.title(), planned,
-                                    [st["name"] for st in self.steps]), planned
+        prompt = build_prompt(instruction, self._loc(), self.s.title(), planned, [st["name"] for st in self.steps])
+        others = [t["name"] for t in (self.targets or []) if t["name"] != getattr(self.s, "active", None)]
+        if others:  # LLM은 지금 대상의 화면만 본다. 다른 대상의 일이면 사람에게 대상을 바꾸라고 말하게 한다
+            prompt = (f"지금 대상: {self.s.active}. 다른 대상: {', '.join(others)} (이 화면에는 없다).\n"
+                      "지시가 다른 대상에서 할 일이면 actions를 비우고 say에 '위쪽에서 대상 OOO을 고른 뒤 다시 지시해 주세요'라고 쓴다.\n\n"
+                      + prompt)
+        return SYSTEM_DESKTOP if self.is_desktop else SYSTEM, prompt, planned
 
     def plan_from_answer(self, instruction: str, answer: str, planned: list[dict[str, Any]]) -> dict[str, Any]:
         ans = parse_answer(answer)
@@ -259,6 +271,11 @@ class Workshop:
         values = {str(k): v for k, v in (values or {}).items()}
         need_idx = {n["i"] for n in plan["needs"]}
         acts = [dict(a, _i=i) if i in need_idx else a for i, a in enumerate(plan["actions"])]
+        secret_idx = {n["i"] for n in plan["needs"] if n.get("secret")}
+        acts = [dict(a, _secret=True) if i in secret_idx else a for i, a in enumerate(acts)]
+        self._use(plan.get("target"))
+        if hasattr(self.s, "pump"):
+            self.s.pump(0)  # 그동안 쌓인 사람의 조작 기록이 이 단계에 섞이지 않게 먼저 받아 둔다
         before_url, start = self._loc(), len(self.s.events)
         try:
             expects = self._execute(acts, plan["planned"], values)
@@ -276,6 +293,7 @@ class Workshop:
         wanted = {e["idx"]: _identity(e) for e in planned}
         for a in actions:
             do = a["do"]
+            mark = len(self.s.events)
             if self.is_desktop:
                 if do == "expect":
                     expects.append(a)
@@ -292,6 +310,7 @@ class Workshop:
                     self.s.act(match[0], do, self._resolve(a, values) if do in ("fill", "select") else None,
                                a.get("key") or "Enter")
                 self.s.settle()
+                self._hide_secret(mark, a)
                 continue
             if do == "goto":
                 self.s.page.goto(a["url"])
@@ -315,7 +334,16 @@ class Workshop:
                 elif do == "press":
                     handle.press(a.get("key") or "Enter")
             self.s.settle()
+            self._hide_secret(mark, a)
         return expects
+
+    def _hide_secret(self, mark: int, a: dict[str, Any]) -> None:
+        """'비밀 값'으로 넣은 것은 비밀번호 칸이 아니어도 값을 기록에서 지우고 비밀로 표시한다."""
+        if not a.get("_secret"):
+            return
+        for ev in self.s.events[mark:]:
+            if ev.get("kind") == "input":
+                ev["value"], ev["secret"] = None, True
 
     def _wait_text(self, text: str, timeout: float = 5.0) -> None:
         import time as _time
@@ -338,6 +366,8 @@ class Workshop:
         if p is None:
             return "확인할 단계가 없습니다."
         self.pending = None
+        if not p.get("manual"):
+            self._use(p.get("target"))
         self.s.settle()
         start = p["start"]
         name = (name or p["name"]).strip() or p["name"]

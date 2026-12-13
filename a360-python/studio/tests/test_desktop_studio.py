@@ -160,7 +160,7 @@ def test_record_two_sites_and_a_program(eng, sites, tmp_path, monkeypatch):
     assert "page_shop = web.open(ctx, SHOP_URL, selectors=selectors)" in code
     assert "page_mall = page_shop.new_tab(MALL_URL)" in code
     assert "win = desktop.attach(ctx, path=ACC_PATH, selectors=selectors)" in code
-    assert "win = desktop.attach(ctx, path=ACC_PATH, title_re='^전표\\\\ 입력\\\\ \\\\-\\\\ 회계$', selectors=selectors)" in code
+    assert "win = desktop.attach(ctx, path=ACC_PATH, title_re='^전표\\\\ 입력\\\\ \\\\-\\\\ 회계$', launch=False, selectors=selectors)" in code
     assert "page_shop.fill('SHOP.index.user-name', ctx.secret('SHOP').user)" in code
     assert "page_mall.fill('MALL.index.password', ctx.secret('MALL').password)" in code
     assert "win.type('ACC.로그인_-_회계.txtPw', ctx.secret('ACC').password)" in code

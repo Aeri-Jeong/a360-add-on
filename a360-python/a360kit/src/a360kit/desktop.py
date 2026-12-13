@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -162,6 +163,111 @@ class Window:
         return getattr(self.spec, name)
 
 
+def _exe_of(pid: int) -> str | None:
+    """프로세스의 실행 파일 경로. 관리자 권한 프로그램도 읽을 수 있는 방식(QueryFullProcessImageNameW)."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                               ctypes.POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        return buf.value if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else None
+    finally:
+        k32.CloseHandle(h)
+
+
+def _title_ok(text: str, crit: dict[str, str]) -> bool:
+    if crit.get("title") is not None and text != crit["title"]:
+        return False
+    if crit.get("title_re") is not None and not re.match(crit["title_re"], text):
+        return False
+    return True
+
+
+def _attach_by_path(ctx: TaskContext, path: str, crit: dict[str, str], backend: str, timeout_s: float,
+                    launch: bool) -> Any:
+    """실행 파일 경로로 창을 잡는다.
+
+    화면의 창들 가운데 그 실행 파일(파일 이름 기준, 경로까지 같으면 우선)이 띄운 창을 찾는다.
+    그 프로그램의 창이 하나도 없을 때만 실행한다. 제목만 안 맞는 경우에는 다시 실행하지 않는다
+    (작업 중 창 제목이 바뀐 것일 뿐인데 프로그램이 하나 더 뜨는 일을 막는다).
+    실행 파일과 실제 창의 프로세스가 다른 프로그램(예: 새 메모장)은 실행 뒤 새로 뜬 창을 잡는다.
+    """
+    import time as _t
+
+    from pywinauto import Application, Desktop
+
+    base = path.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+
+    def windows() -> list[Any]:
+        try:
+            return [w for w in Desktop(backend=backend).windows() if w.is_visible()]
+        except Exception:
+            return []
+
+    def mine(ws: list[Any]) -> list[Any]:
+        out: list[tuple[int, Any]] = []
+        for w in ws:
+            try:
+                exe = _exe_of(w.process_id())
+            except Exception:
+                exe = None
+            if exe and os.path.basename(exe).lower() == base:
+                out.append((0 if os.path.normcase(exe) == os.path.normcase(path) else 1, w))
+        return [w for _, w in sorted(out, key=lambda x: x[0])]
+
+    def pick(ws: list[Any]) -> Any | None:
+        for w in ws:
+            try:
+                if _title_ok(w.window_text(), crit):
+                    return w
+            except Exception:
+                continue
+        return None
+
+    def as_spec(w: Any) -> Any:
+        return Desktop(backend=backend).window(handle=w.handle)
+
+    before = {w.handle for w in windows()}
+    end = _t.monotonic() + (min(3.0, timeout_s) if launch else timeout_s)
+    own: list[Any] = []
+    while True:
+        own = mine(windows())
+        got = pick(own)
+        if got is not None:
+            return as_spec(got)
+        if _t.monotonic() >= end:
+            break
+        _t.sleep(0.3)
+    started = False
+    if launch and not own:
+        ctx.log.info("desktop_launch", path=path)
+        Application(backend=backend).start(f'"{path}"', timeout=timeout_s, work_dir=os.path.dirname(path) or None)
+        started = True
+    end = _t.monotonic() + timeout_s
+    while _t.monotonic() < end:
+        ws = windows()
+        got = pick(mine(ws))
+        if got is None and started and _t.monotonic() > end - timeout_s + min(8.0, timeout_s / 2):
+            # 실행 파일이 다른 프로세스로 창을 띄우는 프로그램: 실행 뒤 새로 뜬 창 가운데서 고른다
+            got = pick([w for w in ws if w.handle not in before])
+        if got is not None:
+            return as_spec(got)
+        _t.sleep(0.3)
+    if crit:  # 마지막으로 화면 전체에서 제목으로 찾는다 (아래에서 대화 상자도 찾아본다)
+        return Desktop(backend=backend).window(**crit)
+    raise LookupError(f"프로그램의 창을 찾지 못했습니다: {path}")
+
+
 def attach(ctx: TaskContext, *, title: str | None = None, title_re: str | None = None,
            process: int | None = None, path: str | None = None, start: str | None = None,
            selectors: SelectorProvider | None = None, backend: str = "uia", timeout_s: float = 20.0,
@@ -184,22 +290,7 @@ def attach(ctx: TaskContext, *, title: str | None = None, title_re: str | None =
         app = Application(backend=backend).connect(timeout=timeout_s, process=process)
         spec = app.window(**crit) if crit else app.top_window()
     elif path:
-        try:
-            app = Application(backend=backend).connect(path=path, timeout=min(3.0, timeout_s) if launch else timeout_s)
-        except Exception:
-            if not launch:
-                raise
-            ctx.log.info("desktop_launch", path=str(path))
-            app = Application(backend=backend).start(f'"{path}"' if " " in str(path) and not str(path).startswith('"')
-                                                     else str(path), timeout=timeout_s)
-        spec = app.window(**crit) if crit else app.top_window()
-        if not spec.exists(timeout=min(8.0, timeout_s)):
-            # 실행 파일이 다른 프로세스로 창을 띄우는 프로그램: 제목이 있으면 화면 전체에서, 없으면 다시 붙어 본다
-            if crit:
-                spec = Desktop(backend=backend).window(**crit)
-            else:
-                app = Application(backend=backend).connect(path=path, timeout=timeout_s)
-                spec = app.top_window()
+        spec = _attach_by_path(ctx, str(path).strip('"'), crit, backend, timeout_s, launch)
     else:
         spec = Desktop(backend=backend).window(**crit)
     if crit and not spec.exists(timeout=min(3.0, timeout_s)):
@@ -210,25 +301,31 @@ def attach(ctx: TaskContext, *, title: str | None = None, title_re: str | None =
     spec.wait("visible", timeout=timeout_s)
     win = Window(ctx, spec, selectors)
 
+    exe = str(path).strip('"').replace("/", "\\").rsplit("\\", 1)[-1] if path else ""
+    tag = "".join(ch if ch.isalnum() else "_" for ch in exe.rsplit(".", 1)[0])  # 실패 기록 파일 이름에 붙는 프로그램 이름
+    names = (f"fail_{{}}_{tag}_desktop.png", f"fail_{{}}_{tag}_controls.txt") if tag else ("fail_{}_desktop.png", "fail_{}_controls.txt")
+
     def capture(c: TaskContext, step_name: str) -> list[Path]:
         safe = "".join(ch if ch.isalnum() else "_" for ch in step_name)[:40]
         out: list[Path] = []
         try:
-            shot = c.artifact_path(f"fail_{safe}_desktop.png")
+            shot = c.artifact_path(names[0].format(safe))
             spec.wrapper_object().capture_as_image().save(str(shot))
             out.append(shot)
         except Exception as exc:
             c.log.warning("desktop_screenshot_failed", error=str(exc))
         try:
-            out.append(win.dump(c.artifact_path(f"fail_{safe}_controls.txt")))
+            out.append(win.dump(c.artifact_path(names[1].format(safe))))
         except Exception as exc:
             c.log.warning("desktop_dump_failed", error=str(exc))
         return out
 
-    old = getattr(ctx, "_desktop_capturer", None)  # 창을 다시 잡으면 앞 창의 실패 기록 담당은 뺀다 (닫힌 창을 기다리지 않게)
+    # 실패 기록 담당은 프로그램마다 하나. 같은 프로그램의 창을 다시 잡으면 앞 창 것만 뺀다 (닫힌 창을 기다리지 않게)
+    slots = ctx.__dict__.setdefault("_desktop_capturers", {})
+    old = slots.get(tag)
     if old is not None and old in getattr(ctx, "_capturers", []):
         ctx._capturers.remove(old)
-    ctx._desktop_capturer = capture
+    slots[tag] = capture
     ctx.add_capturer(capture)
-    ctx.add_probe("desktop", lambda: {"window": win._title()})
+    ctx.add_probe(f"desktop:{tag}" if tag else "desktop", lambda: {"window": win._title()})
     return win

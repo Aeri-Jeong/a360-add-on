@@ -66,8 +66,23 @@ def _error_dict(exc: BaseException, kind: str) -> dict[str, Any]:
     }
 
 
+def _scrub(error: dict[str, Any] | None, secrets: Any) -> None:
+    """오류 글과 traceback에 비밀 값(비밀번호 등)이 섞여 있으면 가린다. 결과 파일은 로그와 LLM 고치기에 쓰인다."""
+    if not error or not isinstance(secrets, dict):
+        return
+    words = sorted({str(v) for s in secrets.values() if isinstance(s, dict) for k, v in s.items()
+                    if isinstance(v, (str, int)) and len(str(v)) >= 3 and k != "user"}, key=len, reverse=True)
+    for field in ("message", "traceback"):
+        text = error.get(field)
+        if isinstance(text, str):
+            for w in words:
+                text = text.replace(w, "***")
+            error[field] = text
+
+
 def execute(script: Path, input_path: Path, output_path: Path) -> int:
     started = time.monotonic()
+    payload: dict[str, Any] = {}
     out: dict[str, Any] = {"status": "error", "result": None, "error": None, "steps": [],
                            "artifacts": [], "elapsed_ms": 0, "a360kit": __version__}
     ctx: TaskContext | None = None
@@ -106,6 +121,7 @@ def execute(script: Path, input_path: Path, output_path: Path) -> int:
         code = EXIT_TASK_ERROR
     finally:
         out["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        _scrub(out["error"], payload.get("secrets") if isinstance(payload, dict) else None)
         if ctx is not None:
             out["steps"] = [s.to_dict() for s in ctx.steps]
             if ctx.healing_events:

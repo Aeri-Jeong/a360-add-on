@@ -23,6 +23,8 @@ from typing import Any
 from .desk import is_win, title_of
 from .recording import Builder, candidates, fingerprint
 
+_NO_REG = "__규정 검사 못 함__"
+_FILE_RE = re.compile(r"\.(xlsx?|xlsm|csv|txt|pdf|json|zip|hwpx?|docx?|pptx?|png|jpe?g|log|xml|html?)$", re.I)
 KEY_RE = re.compile(r"^[A-Za-z][\w-]*\.[\w-]+\.[\w-]+$")
 
 API_GUIDE = """a360kit 과제 코드 규칙 (반드시 지킨다)
@@ -33,12 +35,15 @@ API_GUIDE = """a360kit 과제 코드 규칙 (반드시 지킨다)
   page = web.open(ctx, START_URL, selectors=selectors)
 - 화면 요소는 '셀렉터 키'로만 가리킨다 (아래 목록에 있는 키만). 직접 css/xpath를 쓰지 않는다.
   page.click(키), page.click(키, critical=True)  # 제출, 승인처럼 되돌릴 수 없는 클릭
-  page.fill(키, 값), page.text(키) -> 글자, page.locate(키) -> Playwright Locator (select_option, check, count, nth 등)
+  page.fill(키, 값), page.text(키) -> 글자, page.locate(키) -> 그 요소 하나의 Playwright Locator (select_option, check, press 등)
+  page.exists(키) -> True/False  # 요소가 보이는지 (없어도 오류 없음). "결과가 없으면 ..." 같은 갈림에 쓴다
   page.expect(url="/경로", title="...", text="화면 글자", visible=키, value=(키, 값))  # 기대한 화면인지 확인. 화면이 바뀌는 조작 뒤에 넣는다
+  click, fill, text, locate, expect는 요소나 화면이 나타날 때까지 기본 15초 기다린다. 조회가 오래 걸리는 화면은 timeout_ms=60000 처럼 늘린다. time.sleep은 쓰지 않는다.
+  사이트가 띄우는 알림/확인 창(alert, confirm)은 자동으로 '확인'을 누른다. 따로 처리하는 코드를 쓰지 않는다.
   page.wait_for_load_state(), page.goto(주소) 등 Playwright Page 기능도 그대로 쓸 수 있다
 - 입력값은 inputs["이름"] 또는 inputs.get("이름", 기본값). 로그인 ID와 비밀번호는 ctx.secret("시스템").user / .password. 값을 코드에 적지 않는다.
 - 업무상 정상적인 중단(데이터 없음 등)은 raise BusinessError("이유", code="NO_DATA").
-- 반복: 표의 줄 수는 page.locate(키).count() 와 .nth(i) 로. 조건: if 문. 예외: try/except는 꼭 필요할 때만, 삼키지 말고 다시 raise.
+- 반복: 셀렉터 키는 요소 하나만 가리킨다 (표의 모든 줄을 한 키로 세거나 돌 수 없다). 표의 줄마다 반복해야 하는데 맞는 키가 없으면 지어내지 말고 questions에 적는다. 조건: if 문. 예외: try/except는 꼭 필요할 때만, 삼키지 말고 다시 raise.
 - import 는 a360kit, pathlib, re, datetime, time, json, math 정도만. os.system, subprocess, eval, exec 금지.
 """
 
@@ -77,7 +82,7 @@ _ROLE_REPAIR = "너는 A360 RPA Python(a360kit) 과제 코드를 고치는 개�
 
 
 API_GUIDE_MIXED = """여러 대상을 오가는 과제 규칙
-- 이 과제는 사이트와 데스크톱 프로그램을 섞어 쓴다. 대상마다 변수 하나를 쓴다 (지금 코드의 변수 이름을 그대로 쓴다).
+- 이 과제는 대상 여러 개(사이트, 데스크톱 프로그램)를 오간다. 대상마다 변수 하나를 쓴다 (지금 코드의 변수 이름을 그대로 쓴다).
 - 사이트가 여러 개면 첫 사이트만 web.open으로 열고, 나머지는 첫_page.new_tab(주소)로 같은 브라우저의 새 탭에 연다.
   다른 대상을 쓰다가 그 탭으로 돌아올 때는 page.bring_to_front().
 - 셀렉터 키의 맨 앞 이름이 대상 이름이다. 그 대상의 변수로만 쓴다 (ERP.* 키는 ERP 사이트의 page로, SAP.* 키는 SAP 프로그램의 win으로).
@@ -121,7 +126,7 @@ def _action_line(i: int, a: dict[str, Any], input_names: dict[str, str]) -> str:
     elif do == "press":
         line = f"{i}. {a.get('value', 'Enter')} 키 {key}"
     elif do == "goto":
-        line = f"{i}. 주소 이동 {a.get('url')}"
+        line = f"{i}. 주소 이동 {_no_query(a.get('url') or '')}"
     elif do == "expect":
         line = f"{i}. 화면 확인 글자 {a.get('text')!r}"
     else:
@@ -132,10 +137,17 @@ def _action_line(i: int, a: dict[str, Any], input_names: dict[str, str]) -> str:
         line = line.replace(f"{i}. ", f"{i}. [{a['target']}] ", 1)
     if a.get("url_after"):
         nxt = a["url_after"]
-        line += f" -> 다음 창 '{title_of(nxt)}'" if is_win(nxt) else f" -> 다음 화면 {re.sub(r'^https?://[^/]+', '', nxt)}"
+        line += f" -> 다음 창 '{title_of(nxt)}'" if is_win(nxt) else f" -> 다음 화면 {_no_query(re.sub(r'^https?://[^/]+', '', nxt))}"
+    if a.get("dialog"):
+        line += f" (알림/확인 창이 뜸: {a['dialog']!r}, 자동으로 '확인')"
     if a.get("step"):
         line += f"   [단계: {a['step']}]"
     return line
+
+
+def _no_query(url: str) -> str:
+    """주소의 ?뒤(검색어 등 사람이 넣은 값이 들어갈 수 있는 부분)는 LLM에 보내지 않는다."""
+    return url.split("?", 1)[0] + ("?..." if "?" in url else "")
 
 
 def input_names_from_code(code: str) -> dict[str, str]:
@@ -173,13 +185,15 @@ def repair_prompt(description: str, code: str, test: dict[str, Any], selectors: 
     steps = test.get("steps") or []
     lines = ["업무 설명:", description.strip() or "(없음)", "", "시험 실행 결과 (단계별):"]
     lines += [f"- {s['name']}: {'성공' if s.get('status') == 'success' else '실패'}" for s in steps]
-    lines += ["", f"실패한 단계: {err.get('step') or '(step 밖)'}", f"오류: {err.get('type')}: {err.get('message')}"]
-    tb = [ln for ln in (err.get("traceback") or "").splitlines() if "main.py" in ln or ln.startswith("    ")][-8:]
+    # 오류 글은 첫 줄만 보낸다 (뒤쪽의 자세한 기록에는 화면에 넣던 값이 섞일 수 있다)
+    msg = (str(err.get("message") or "").splitlines() or [""])[0][:400]
+    lines += ["", f"실패한 단계: {err.get('step') or '(step 밖)'}", f"오류: {err.get('type')}: {msg}"]
+    tb = [ln for ln in (err.get("traceback") or "").splitlines() if "main.py" in ln][-4:]
     if tb:
         lines += ["오류 위치:"] + tb
     if screen:
         lines += ["", f"실패 순간 화면: {screen.get('title')} ({screen.get('url_path')})", "화면 요소 (번호, 종류, 이름):"]
-        lines += screen.get("lines", [])[:150]
+        lines += screen.get("lines", [])[:360]
     lines += ["", "셀렉터 키:"] + [_element_line(k, v) for k, v in selectors.items()]
     lines += ["", "지금 코드:", "```python", code, "```",
               "", "실패한 단계를 고친 main.py 전체를 답한다. 셀렉터가 화면에 없어서 실패했다면 위 화면 요소 목록에서 맞는 요소를 찾아 new_selectors로 새 키를 만든다."]
@@ -227,9 +241,15 @@ def validate(code: str, selector_keys: set[str], task_dir: Path, system: str | l
     prefixes = {k.split(".")[0] for k in selector_keys} | (set([system] if isinstance(system, str) else system or []))
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and KEY_RE.match(node.value):
+            if _FILE_RE.search(node.value):
+                continue  # ERP.report.xlsx 같은 파일 이름
             if node.value.split(".")[0] in prefixes and node.value not in selector_keys:
                 errors.append(f"셀렉터 목록에 없는 키: {node.value}")
-    errors += _regulation(code, task_dir)
+    reg = _regulation(code, task_dir)
+    if reg == [_NO_REG]:
+        warns.append("규정 검사를 하지 못했습니다 (이 PC에 PyYAML이 없음). 반영 전에 따로 검사해 주세요")
+    else:
+        errors += reg
     if ".expect(" not in code:
         warns.append("화면 확인(expect)이 하나도 없습니다")
     return list(dict.fromkeys(errors)), warns
@@ -247,14 +267,14 @@ def _regulation(code: str, task_dir: Path) -> list[str]:
         r = subprocess.run([sys.executable, str(t / "regulation" / "check.py"), "--policy", str(t / "regulation" / "policy.yaml"),
                             "--root", str(t), "--json", str(rep)], capture_output=True, text=True, timeout=60)
         if not rep.exists():
-            return [] if "PyYAML" in (r.stderr + r.stdout) else [f"규정 검사를 돌리지 못했습니다: {(r.stderr or r.stdout)[-200:]}"]
+            return [_NO_REG] if "PyYAML" in (r.stderr + r.stdout) else [f"규정 검사를 돌리지 못했습니다: {(r.stderr or r.stdout)[-200:]}"]
         data = json.loads(rep.read_text(encoding="utf-8"))
     items = data.get("findings", data) if isinstance(data, dict) else data
     return [f"규정: {f.get('message')} ({f.get('line')}번째 줄)" for f in items if isinstance(f, dict) and f.get("severity") == "block"]
 
 
-def new_selector_entries(new: dict[str, Any], screen: dict[str, Any] | None, system: str | list[str]
-                         ) -> tuple[dict[str, Any], list[str]]:
+def new_selector_entries(new: dict[str, Any], screen: dict[str, Any] | None, system: str | list[str],
+                         kinds: dict[str, str] | None = None) -> tuple[dict[str, Any], list[str]]:
     """LLM이 실패 화면 요소 번호로 고른 새 셀렉터를 저장소 형식으로 만든다."""
     out: dict[str, Any] = {}
     errs: list[str] = []
@@ -267,6 +287,10 @@ def new_selector_entries(new: dict[str, Any], screen: dict[str, Any] | None, sys
         facts = by_idx.get(idx if isinstance(idx, int) else int(idx) if str(idx).isdigit() else -1)
         if not facts:
             errs.append(f"새 셀렉터 {key}: 실패 화면에 {idx}번 요소가 없음")
+            continue
+        want = (kinds or {}).get(str(key).split(".")[0])
+        if want and want != ("desktop" if facts.get("uia") else "web"):
+            errs.append(f"새 셀렉터 {key}: {idx}번 요소는 다른 대상의 화면에 있는 요소임 (키의 맨 앞 이름과 같은 대상의 화면에서 골라야 함)")
             continue
         cands = candidates({**facts, "xpath": ""})
         if not cands:
@@ -312,10 +336,14 @@ def screen_from_parts(parts: list[tuple[str, list[dict[str, Any]]]]) -> dict[str
 
     elements: list[dict[str, Any]] = []
     lines: list[str] = []
+    per = max(60, 320 // max(1, len(parts)))  # 화면마다 보여 줄 줄 수. 한 화면이 길어도 다른 화면이 잘리지 않게
     for title, els in parts:
         lines.append(f"-- {title} --")
-        for e in els:
+        for n, e in enumerate(els):
             e = dict(e, idx=len(elements))
             elements.append(e)
-            lines.append(describe(e))
+            if n < per:
+                lines.append(describe(e))
+        if len(els) > per:
+            lines.append(f"... 그 밖에 {len(els) - per}개 생략")
     return {"elements": elements, "lines": lines, "url_path": "", "title": parts[0][0] if len(parts) == 1 else "화면 여러 개"}

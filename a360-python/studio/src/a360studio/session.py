@@ -20,6 +20,18 @@ from .desk import DesktopHub, is_win
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 
+BROWSERS = {"msedge.exe", "chrome.exe", "chromium.exe", "msedgewebview2.exe"}
+
+
+def _same_name(a: str, b: str) -> bool:
+    """만든 코드에서 변수 이름이 같아지는 이름인지 (대소문자, - 와 _ 차이는 같은 이름으로 본다)."""
+    return a.lower().replace("-", "_") == b.lower().replace("-", "_")
+
+
+def _exe(path: str) -> str:
+    return path.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+
+
 def clean_targets(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """화면에서 받은 대상 목록을 검사하고 정리한다."""
     out: list[dict[str, Any]] = []
@@ -39,11 +51,16 @@ def clean_targets(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 name = f"{'SITE' if kind == 'web' else 'APP'}{i}"
         if not NAME_RE.match(name):
             raise ValueError(f"대상 {i}의 이름은 영어로 시작하는 영어, 숫자, _ 로 적어 주세요 (예: ERP). 지금: '{name}'")
-        if any(o["name"].lower() == name.lower() for o in out):
-            raise ValueError(f"대상 이름이 겹칩니다: {name}")
+        if any(_same_name(o["name"], name) for o in out):
+            raise ValueError(f"대상 이름이 겹칩니다: {name} (이름 칸에 서로 다른 이름을 적어 주세요)")
         if not where:
             raise ValueError(f"대상 '{name}'의 " + ("실행 파일 경로를" if kind == "desktop" else "주소를") + " 넣어 주세요")
         if kind == "desktop":
+            exe = _exe(where)
+            if exe in BROWSERS:
+                raise ValueError(f"대상 '{name}': 브라우저({exe})는 프로그램이 아니라 '사이트 추가'로 주소를 넣어 주세요")
+            if any(o["kind"] == "desktop" and _exe(o["path"]) == exe for o in out):
+                raise ValueError(f"같은 프로그램({exe})이 대상에 두 번 들어 있습니다. 한 번만 넣어 주세요")
             out.append({"kind": "desktop", "name": name, "path": where})
         else:
             if not re.match(r"^[a-z][a-z0-9+.-]*://", where, re.I):
@@ -79,8 +96,9 @@ class MultiSession:
 
     def add(self, t: dict[str, Any]) -> None:
         """대상을 더한다 (작업 중에도 가능). 사이트는 새 탭, 프로그램은 실행 파일 경로로 붙거나 실행."""
-        if any(o["name"] == t["name"] for o in self.targets):
+        if any(_same_name(o["name"], t["name"]) for o in self.targets):
             raise ValueError(f"대상 이름이 겹칩니다: {t['name']}")
+        clean_targets([*self.targets, t])  # 같은 프로그램 두 번, 브라우저를 프로그램으로 넣는 것 등을 여기서도 막는다
         if t["kind"] == "desktop":
             if self.desk is None:
                 self.desk = DesktopHub(self._desktop_factory(), self.events)
@@ -104,7 +122,7 @@ class MultiSession:
             if ev.get("target") and ev.get("kind") != "nav":
                 if ev["target"] != self.active and any(t["name"] == ev["target"] for t in self.targets):
                     self.active = ev["target"]
-                    if self.spec()["kind"] == "web":
+                    if self.spec()["kind"] == "web" and self.web.alive(self.active):
                         self.web.page = self.web.tabs[self.active]
                 return
 
@@ -133,7 +151,7 @@ class MultiSession:
 
     def gone(self, name: str | None = None) -> bool:
         t = self.spec(name)
-        return not self.web_open if t["kind"] == "web" else not self.desk.alive(t["name"])
+        return not (self.web_open and self.web.alive(t["name"])) if t["kind"] == "web" else not self.desk.alive(t["name"])
 
     def pump(self, ms: int = 200) -> None:
         if self.web_open:

@@ -54,6 +54,7 @@ class Session:
         self.context.add_init_script(_JS)
         self.page = self.context.new_page()
         self.context.on("page", self._on_page)
+        self.context.on("dialog", self._on_dialog)
         self.page.on("framenavigated", self._on_nav)
         if name:
             self.tabs[name] = self.page
@@ -91,6 +92,8 @@ class Session:
         if name:
             ev["target"] = name
             self.front = name
+        elif self._names:
+            return  # 링크로 열린 새 창(팝업) 안의 조작: 아직 코드로 만들지 못하니 섞이지 않게 버린다 (경고는 따로 남는다)
         ev["seq"] = len(self.events)
         self.events.append(ev)
 
@@ -102,15 +105,50 @@ class Session:
                 ev["target"] = self._names[page]
             self.events.append(ev)
 
+    def _on_dialog(self, dialog: Any) -> None:
+        """사이트의 알림/확인 창(alert, confirm). 그냥 두면 Playwright가 '취소'로 닫아 버려 저장이 안 된다.
+
+        '확인'으로 답하고 기록한다. 만든 스크립트도 실행 때 '확인'으로 답한다 (a360kit.web).
+        """
+        ev = {"kind": "dialog", "type": dialog.type, "message": dialog.message, "t": int(time.time() * 1000),
+              "seq": len(self.events)}
+        try:
+            name = self._names.get(dialog.page)
+            if name:
+                ev["target"] = name
+        except Exception:
+            pass
+        try:
+            dialog.accept()
+        except Exception:
+            pass
+        self.events.append(ev)
+
     def _on_page(self, page: Any) -> None:
         if page != getattr(self, "page", None) and not self._opening:
             self.events.append({"kind": "popup", "url": page.url, "t": int(time.time() * 1000), "seq": len(self.events)})
 
     # ---- 도우미 -----------------------------------------------------------
+    def alive(self, name: str) -> bool:
+        """이 대상의 탭이 아직 열려 있는지."""
+        try:
+            page = self.tabs.get(name)
+            return page is not None and not page.is_closed() and self._browser.is_connected()
+        except Exception:
+            return False
+
     @property
     def closed(self) -> bool:
+        """브라우저가 닫혔거나 탭이 하나도 안 남았을 때만 닫힌 것이다. 탭 하나만 닫았으면 남은 탭으로 옮긴다."""
         try:
-            return self.page.is_closed() or not self._browser.is_connected()
+            if not self._browser.is_connected():
+                return True
+            if self.page.is_closed():
+                live = [p for p in (list(self.tabs.values()) or self.context.pages) if not p.is_closed()]
+                if not live:
+                    return True
+                self.page = live[0]
+            return False
         except Exception:
             return True
 

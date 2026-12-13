@@ -112,6 +112,12 @@ class Builder:
         if kind == "nav":
             self._nav(ev, last, step)
             return
+        if kind == "dialog":  # 사이트가 띄운 알림/확인 창: 그 대상의 마지막 조작에 적어 둔다
+            for a in reversed(self.actions):
+                if a.get("target") == ev.get("target") and a.get("do") != "expect":
+                    a["dialog"] = str(ev.get("message") or "")[:120]
+                    break
+            return
         if kind == "popup":
             self.warnings.append("새 창(팝업)이 열렸습니다. 새 창 안의 조작은 아직 녹화하지 않습니다.")
             return
@@ -158,9 +164,14 @@ class Builder:
             self._last_nav_t = t
             return
         if last is not None and last.get("target") != tgt:
-            last = None  # 다른 대상에서 한 조작 때문에 바뀐 것이 아니다
+            # 다른 대상에서 한 조작 때문에 바뀐 것이 아니다. 이 대상에서 조금 전에 한 조작이 늦게 화면을 바꾼 것인지 본다
+            last = next((a for a in reversed(self.actions) if a.get("target") == tgt and a.get("do") != "expect"), None)
+            if last is not None and not (0 <= t - last.get("t", 0) <= NAV_WINDOW_MS):
+                last = None
         mine = any(a.get("target") == tgt for a in self.actions)
-        if last and last.get("do") in ("click", "press", "select", "goto") and 0 <= t - last.get("t", 0) <= NAV_WINDOW_MS:
+        # 프로그램 창은 글자를 넣다가 다음 창으로 넘어가기도 한다 (Enter 등). 입력 뒤의 창 바뀜도 그 입력에 붙인다
+        causes = ("click", "press", "select", "goto") + (("fill",) if url.startswith("win://") else ())
+        if last and last.get("do") in causes and 0 <= t - last.get("t", 0) <= NAV_WINDOW_MS:
             last["url_after"] = url  # 다시 바뀌면(리다이렉트) 마지막 주소로 덮어쓴다
             last["t"] = t
         elif not mine and self._same_page(url, self.starts[tgt]):

@@ -154,7 +154,11 @@
   let chipsKey = "";
   function renderTargets(rec) {
     const ts = S.targets || [];
-    const key = JSON.stringify(ts) + rec;
+    // 계획을 보여 준 뒤나 실행 뒤 확인을 기다리는 동안에는 대상을 못 바꾼다 (엉뚱한 대상에서 실행되지 않게)
+    const locked = ["planned", "executed", "manual", "paste"].includes(S.phase);
+    $("btnAddTarget").hidden = S.phase === "done";
+    $("btnAddTarget").disabled = locked;
+    const key = JSON.stringify(ts) + rec + locked;
     if (key === chipsKey) return;
     chipsKey = key;
     $("targetChips").innerHTML = "";
@@ -165,10 +169,9 @@
       b.dataset.name = t.name;
       b.title = t.where || "";
       b.textContent = (t.kind === "desktop" ? "▣ " : "◍ ") + t.name;
-      b.disabled = false;
+      b.disabled = locked && !t.active;
       $("targetChips").appendChild(b);
     }
-    $("btnAddTarget").hidden = S.phase === "done";
   }
 
   function renderResult() {

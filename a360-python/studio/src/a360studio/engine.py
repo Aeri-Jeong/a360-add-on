@@ -153,7 +153,7 @@ class Engine:
         if self.work is not None:
             upd["steps"] = self.work.step_views()
         if rec:
-            b = recording.build(list(s.events), self.project.get("system"), targets)
+            b = recording.build(self._by_time(list(s.events)), self.project.get("system"), targets)
             from .guide import action_text
             upd["live"] = [action_text(a, b.selectors, len(targets) > 1) for a in b.actions]
         self._last_events = len(s.events)
@@ -233,11 +233,13 @@ class Engine:
             url = (b.get("url") or "").strip()
             if not url:
                 raise ValueError("대상을 하나 이상 넣어 주세요 (사이트 주소나 프로그램 실행 파일 경로)")
-            raw = [{"kind": "web", "name": recording.system_slug((b.get("system") or "").strip() or None, url), "url": url}]
+            from .session import NAME_RE
+            sys_name = recording.system_slug((b.get("system") or "").strip() or None, url)
+            raw = [{"kind": "web", "name": sys_name if NAME_RE.match(sys_name) else "", "url": url}]
         targets = clean_targets(raw)
         out = Path(b.get("out") or Path.home() / "a360studio" / recording.slug(name, "task")).expanduser()
         mode = b.get("mode") if b.get("mode") in ("record", "guide") else "guide"
-        self._close()
+        self.cmd_close({})  # 앞 과제를 완전히 닫는다 (새 대상을 여는 데 실패해도 반쯤 남은 상태가 되지 않게)
         self.session = MultiSession(targets, web_factory=self._web, desktop_factory=self._desktop)
         self.project = {"name": name, "url": targets[0].get("url", ""), "system": targets[0]["name"],
                         "out": str(out), "mode": mode, "targets": targets}
@@ -272,6 +274,7 @@ class Engine:
 
         if self.session is None or self.project is None:
             return
+        self._no_switch_now()
         t = clean_targets([b])[0]
         self.session.add(t)
         self.project["targets"] = list(self.session.targets)
@@ -285,10 +288,25 @@ class Engine:
         """말로 지시하기에서 지금부터 다룰 대상을 바꾼다."""
         if self.session is None:
             return
+        self._no_switch_now()
         self.session.use(b.get("name") or "")
         self.work.last_list = []
         self._set(elements=[])
         self._refresh(shot=True)
+
+    def _no_switch_now(self) -> None:
+        """계획을 보여 준 뒤나 실행 뒤 확인을 기다리는 동안에는 대상을 바꾸지 못하게 한다 (엉뚱한 대상에서 실행되지 않게)."""
+        if self.state.get("phase") in ("planned", "executed", "manual", "paste"):
+            raise ValueError("지금 단계의 확인(실행, 맞음/아니오, 취소)을 먼저 끝낸 뒤에 대상을 바꾸거나 더해 주세요")
+
+    @staticmethod
+    def _by_time(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """녹화: 사이트와 프로그램의 기록이 들어온 순서가 아니라 실제로 일어난 시각 순서가 되게 한다."""
+        keyed, last = [], 0
+        for i, ev in enumerate(events):
+            last = ev.get("t") or last
+            keyed.append((last, i, ev))
+        return [ev for _, _, ev in sorted(keyed, key=lambda x: (x[0], x[1]))]
 
     def _ensure_brain(self) -> None:
         if self.brain is None:
@@ -412,7 +430,7 @@ class Engine:
         if self.project["mode"] == "record":
             if self.session is not None and not self.session.closed:
                 self.session.settle()
-            events = list(self.session.events) if self.session else []
+            events = self._by_time(list(self.session.events)) if self.session else []
             bld = recording.build(events, self.project.get("system"), self.project["targets"])
             res = codegen.write_task(bld, out, mode="record", task_name=self.project["name"], events=events,
                                      targets=self.project["targets"])
@@ -522,7 +540,8 @@ class Engine:
             return
         sel = json.loads((self._task_dir() / "selectors.json").read_text(encoding="utf-8"))
         systems = self._systems() or [self._system()]
-        add, errs = author.new_selector_entries(prop["new_selectors"], screen, systems)
+        add, errs = author.new_selector_entries(prop["new_selectors"], screen, systems,
+                                                {t["name"]: t["kind"] for t in self.project.get("targets", [])})
         e2, warns = author.validate(prop["code"], set(sel) | set(add), self._task_dir(), systems)
         errs += e2
         if errs and retry and not isinstance(self.brain, UiPaste):  # 한 번은 문제를 알려 주고 다시 쓰게 한다
@@ -581,9 +600,25 @@ class Engine:
                 continue
             path = re.sub(r"^https?://[^/]+", "", pr.get("url", ""))
             parts.append((f"사이트 화면: {pr.get('title', '')} ({path})", els))
+        desk_first = False
+        targets = (self.project or {}).get("targets", [])
+        err = (self._last_test or {}).get("error") or {}
+        m = re.search(r"'([A-Za-z][\w-]*)\.[\w-]+\.[\w-]+'", str(err.get("message") or ""))
+        failed = next((t for t in targets if m and t["name"] == m.group(1)), None)
         for f in sorted(art.glob("fail_*_controls.txt"), key=lambda p: p.stat().st_mtime):
             els = parse_controls_dump(f.read_text(encoding="utf-8", errors="replace"))
-            parts.append((f"프로그램 창: {probes.get('desktop', {}).get('window', '')}", els))
+            # 파일 이름 끝의 프로그램 이름(실행 파일 이름)으로 어느 대상의 창인지 찾는다
+            owner = next((t for t in targets if t["kind"] == "desktop" and f.name.endswith(
+                "_" + re.sub(r"\W", "_", Path(t["path"].replace("\\", "/")).stem) + "_controls.txt")), None)
+            pr = probes.get("desktop:" + re.sub(r"\W", "_", Path(owner["path"].replace("\\", "/")).stem), {}) if owner else probes.get("desktop", {})
+            part = (f"프로그램 창{' [' + owner['name'] + ']' if owner else ''}: {pr.get('window', '')}", els)
+            if failed is not None and owner is not None and owner["name"] == failed["name"]:
+                parts.insert(0, part)  # 실패한 단계의 대상 화면을 맨 앞에 (길면 뒤쪽이 잘린다)
+                desk_first = True
+            else:
+                parts.append(part)
+        if failed is not None and failed["kind"] == "desktop" and not desk_first:
+            parts.sort(key=lambda p: not p[0].startswith("프로그램 창"))
         if not parts:
             return None
         return author.screen_from_parts(parts)
