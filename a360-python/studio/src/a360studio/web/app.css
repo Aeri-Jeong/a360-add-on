@@ -147,9 +147,15 @@ legend { font-weight: 700; padding: 0 6px; }
 #btnRepair { margin-top: 10px; width: 100%; }
 #cardDraft textarea { margin-bottom: 10px; }
 
-.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 14px; }
-.seg label { margin: 0; font-weight: 600; }
-.seg input { position: absolute; opacity: 0; pointer-events: none; }
-.seg span { display: block; text-align: center; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; }
-.seg input:checked + span { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.targets-box { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin-bottom: 14px; background: #fafbfc; }
+.targets-head { margin-bottom: 8px; }
+.targets-head small { color: var(--muted); margin-left: 4px; }
+.trow { display: grid; grid-template-columns: 64px 130px minmax(0, 1fr) auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.trow input, .trow select { margin: 0; }
+.t-kind { font-size: 12px; font-weight: 700; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-size: 13px; }
+.chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.add-target { display: grid; gap: 6px; padding: 10px; }
+.add-target .trow { grid-template-columns: 96px minmax(0, 1fr); margin: 0; }
+.add-target input { margin: 0; }

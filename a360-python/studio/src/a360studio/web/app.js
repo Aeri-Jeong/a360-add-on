@@ -58,7 +58,7 @@
 
   function render(prev) {
     const p = S.project;
-    $("projName").textContent = p ? `${p.name} · ${p.mode === "record" ? "시연 녹화" : "말로 지시하기"}${p.target === "desktop" ? " · 데스크톱" : ""}` : "";
+    $("projName").textContent = p ? `${p.name} · ${p.mode === "record" ? "시연 녹화" : "말로 지시하기"}${p.targets && p.targets.length > 1 ? " · 대상 " + p.targets.length + "개" : ""}` : "";
     $("btnNew").hidden = !p;
     $("busy").hidden = !S.busy;
     $("busyText").textContent = S.busy || "";
@@ -84,9 +84,7 @@
 
   function renderWork() {
     const rec = S.project.mode === "record";
-    const desk = S.project.target === "desktop";
-    document.querySelectorAll(".where").forEach((e) => (e.textContent = desk ? "연결한 프로그램 창" : "열린 브라우저"));
-    document.querySelectorAll(".where2").forEach((e) => (e.textContent = desk ? "프로그램" : "브라우저"));
+    renderTargets(rec);
     $("panelRecord").hidden = !rec || S.phase === "done";
     $("panelGuide").hidden = rec;
     $("btnUndo").hidden = rec;
@@ -153,9 +151,29 @@
     }).join("") || `<li class="muted">'불러오기'를 누르면 지금 화면의 버튼, 입력칸이 나옵니다.</li>`;
   }
 
+  let chipsKey = "";
+  function renderTargets(rec) {
+    const ts = S.targets || [];
+    const key = JSON.stringify(ts) + rec;
+    if (key === chipsKey) return;
+    chipsKey = key;
+    $("targetChips").innerHTML = "";
+    for (const t of ts) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip" + (t.active ? " on" : "");
+      b.dataset.name = t.name;
+      b.title = t.where || "";
+      b.textContent = (t.kind === "desktop" ? "▣ " : "◍ ") + t.name;
+      b.disabled = false;
+      $("targetChips").appendChild(b);
+    }
+    $("btnAddTarget").hidden = S.phase === "done";
+  }
+
   function renderResult() {
-    $("testHint").textContent = S.project && S.project.target === "desktop"
-      ? "프로그램을 처음 화면으로 돌려 놓은 뒤 누르세요. 실제 프로그램에서 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다."
+    $("testHint").textContent = S.project && (S.project.targets || []).some((t) => t.kind === "desktop")
+      ? "프로그램을 처음 화면으로 돌려 놓은 뒤 누르세요. 새 브라우저와 실제 프로그램에서 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다."
       : "새 브라우저로 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다.";
     const r = S.result;
     $("resDir").textContent = r.dir;
@@ -215,19 +233,47 @@
     ev.preventDefault();
     const fd = new FormData($("startForm"));
     lastShot = 0;
-    cmd("start", { name: fd.get("name"), url: fd.get("url"), system: fd.get("system"), out: fd.get("out"), mode: startMode,
-                   target: fd.get("target"), window: fd.get("window"), start: fd.get("start") });
+    const targets = [...document.querySelectorAll("#targetRows .trow")].map((r) => ({
+      kind: r.dataset.kind, name: r.querySelector(".t-name").value.trim(),
+      [r.dataset.kind === "desktop" ? "path" : "url"]: r.querySelector(".t-where").value.trim() }));
+    cmd("start", { name: fd.get("name"), out: fd.get("out"), mode: startMode, targets });
     show("work");
   });
 
-  const syncTarget = () => {
-    const desk = $("startForm").elements.target.value === "desktop";
-    $("fldUrl").hidden = desk;
-    $("fldDesk").hidden = !desk;
-    $("startForm").elements.url.required = !desk;
-  };
-  document.querySelectorAll("#targetSeg input").forEach((r) => r.addEventListener("change", syncTarget));
-  syncTarget();
+  // 대상 목록 (사이트, 프로그램). 첫 줄은 지울 수 없다
+  function addTargetRow(kind) {
+    const first = !document.querySelector("#targetRows .trow");
+    const row = document.createElement("div");
+    row.className = "trow";
+    row.dataset.kind = kind;
+    const desk = kind === "desktop";
+    row.innerHTML = `<span class="t-kind">${desk ? "프로그램" : "사이트"}</span>
+      <input class="t-name" ${first ? 'name="system"' : ""} placeholder="${desk ? "이름 (예: SAP)" : "이름 (예: ERP)"}" pattern="[A-Za-z][A-Za-z0-9_\\-]*" title="영어로 시작하는 영어, 숫자, _">
+      <input class="t-where" ${first ? 'name="url"' : ""} placeholder="${desk ? "C:\\Program Files\\...\\app.exe" : "https://..."}" required>
+      <button type="button" class="ghost sm t-del" title="이 대상 빼기" ${first ? "hidden" : ""}>빼기</button>`;
+    row.querySelector(".t-del").onclick = () => row.remove();
+    $("targetRows").appendChild(row);
+    if (!first) row.querySelector(".t-name").focus();
+  }
+  $("btnAddWeb").onclick = () => addTargetRow("web");
+  $("btnAddDesk").onclick = () => addTargetRow("desktop");
+  addTargetRow("web");
+
+  // 작업 화면의 대상: 누르면 그 대상으로 바꾼다 (말로 지시하기). 녹화 중에는 마지막으로 만진 대상이 표시된다
+  $("targetChips").addEventListener("click", (ev) => {
+    const b = ev.target.closest("button[data-name]");
+    if (b && S.project.mode !== "record") cmd("use_target", { name: b.dataset.name });
+  });
+  $("btnAddTarget").onclick = () => { $("addTargetForm").hidden = !$("addTargetForm").hidden; };
+  $("btnAddTargetCancel").onclick = () => { $("addTargetForm").hidden = true; };
+  $("addTargetForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const f = ev.target.elements;
+    const kind = f.kind.value;
+    cmd("add_target", { kind, name: f.name.value.trim(), [kind === "desktop" ? "path" : "url"]: f.where.value.trim() });
+    ev.target.reset();
+    ev.target.hidden = true;
+  });
 
   $("btnRecDone").onclick = () => cmd("save");
   $("askForm").addEventListener("submit", (ev) => { ev.preventDefault(); sendAsk(); });

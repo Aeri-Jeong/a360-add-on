@@ -205,9 +205,9 @@ class Workshop:
     """말로 지시하기의 핵심. 계획 -> (값 받기) -> 실행 -> 맞음/아니오. 사람과 묻고 답하는 일은 하지 않는다."""
 
     def __init__(self, session: Any, brain: Brain | None, out_dir: Path, *, system: str | None = None,
-                 task_name: str | None = None, template: Path | None = None, desktop: dict[str, Any] | None = None):
+                 task_name: str | None = None, template: Path | None = None, targets: list[dict[str, Any]] | None = None):
         self.s, self.brain = session, brain
-        self.desktop = desktop  # 데스크톱 프로그램이면 {"window": 창 제목 일부, "start": 실행 명령}
+        self.targets = targets  # 대상 목록 (사이트, 프로그램). 없으면 사이트 하나짜리 옛 방식
         self.out_dir, self.system, self.task_name, self.template = Path(out_dir), system, task_name, template
         self.mark = len(session.events)
         self.steps: list[dict[str, Any]] = []  # {"name", "start", "end"}
@@ -267,7 +267,8 @@ class Workshop:
             return {"ok": False, "error": f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"}
         self.last_list = []
         self.mark = start
-        self.pending = {"name": plan["name"], "expects": expects, "before_url": before_url, "start": start}
+        self.pending = {"name": plan["name"], "expects": expects, "before_url": before_url, "start": start,
+                        "target": getattr(self.s, "active", None)}
         return {"ok": True, "url": self._loc(), "title": self.s.title()}
 
     def _execute(self, actions: list[dict[str, Any]], planned: list[dict[str, Any]], values: dict[str, str]) -> list[dict[str, Any]]:
@@ -329,7 +330,8 @@ class Workshop:
         """사람이 브라우저에서 직접 조작한 것을 한 단계로 넣기 시작."""
         self.s.settle()
         self.mark = len(self.s.events)
-        self.pending = {"name": "직접 조작", "expects": [], "before_url": self._loc(), "start": self.mark, "manual": True}
+        self.pending = {"name": "직접 조작", "expects": [], "before_url": self._loc(), "start": self.mark, "manual": True,
+                        "target": getattr(self.s, "active", None)}
 
     def confirm(self, ok: bool, name: str | None = None) -> str:
         p = self.pending
@@ -341,7 +343,7 @@ class Workshop:
         name = (name or p["name"]).strip() or p["name"]
         if ok:
             for ev in p["expects"]:
-                self.s.events.append({"kind": "expect", "text": ev.get("text")})
+                self.s.events.append({"kind": "expect", "text": ev.get("text"), "target": p.get("target")})
             for ev in self.s.events[start:]:
                 ev.setdefault("step", name)
             self.steps.append({"name": name, "start": start, "end": len(self.s.events)})
@@ -388,14 +390,14 @@ class Workshop:
 
     # 결과
     def kept_events(self) -> list[dict[str, Any]]:
-        first_nav = next((ev for ev in self.s.events if ev.get("kind") == "nav"), None)
-        events = [ev for ev in self.s.events if not ev.get("discard") and ev.get("step")]
-        if first_nav is not None:
-            events.insert(0, first_nav)
-        return events
+        firsts: dict[Any, dict[str, Any]] = {}  # 대상마다 처음 위치 (단계에 들지 않아도 남긴다)
+        for ev in self.s.events:
+            if ev.get("kind") == "nav" and ev.get("target") not in firsts:
+                firsts[ev.get("target")] = ev
+        return list(firsts.values()) + [ev for ev in self.s.events if not ev.get("discard") and ev.get("step")]
 
     def builder(self) -> recording.Builder:
-        return recording.build(self.kept_events(), self.system)
+        return recording.build(self.kept_events(), self.system, self.targets)
 
     def step_views(self) -> list[dict[str, Any]]:
         b = self.builder()
@@ -404,18 +406,20 @@ class Workshop:
         for a in b.actions:
             v = index.get(a.get("step") or "")
             if v is not None:
-                v["actions"].append(action_text(a, b.selectors))
+                v["actions"].append(action_text(a, b.selectors, len(self.targets or []) > 1))
         return views
 
     def save(self) -> dict[str, Any]:
         events = self.kept_events()
-        b = recording.build(events, self.system)
+        b = recording.build(events, self.system, self.targets)
         return codegen.write_task(b, self.out_dir, mode="guide", task_name=self.task_name, template=self.template,
-                                  events=events, desktop=self.desktop)
+                                  events=events, targets=self.targets)
 
 
-def action_text(a: dict[str, Any], selectors: dict[str, Any]) -> str:
-    """조작 하나를 사람이 읽는 글로."""
+def action_text(a: dict[str, Any], selectors: dict[str, Any], multi: bool = False) -> str:
+    """조작 하나를 사람이 읽는 글로. multi: 대상이 여러 개면 앞에 [대상 이름]을 붙인다."""
+    if multi and a.get("target"):
+        return f"[{a['target']}] " + action_text(a, selectors)
     fp = (selectors.get(a.get("key") or "") or {}).get("fingerprint") or {}
     text = "" if fp.get("tag") in ("select", "textarea") else fp.get("text")  # 선택 상자의 글자는 옵션 전체라 이름으로 안 씀
     name = fp.get("label") or text or fp.get("placeholder") or fp.get("name") or (a.get("key") or "").rsplit(".", 1)[-1]

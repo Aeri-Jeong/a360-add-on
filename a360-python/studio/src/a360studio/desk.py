@@ -1,8 +1,10 @@
-"""데스크톱 프로그램(Windows) 세션. 시연 녹화와 말로 지시하기가 웹 세션(browser.Session)과 같은 방식으로 쓴다.
+"""데스크톱 프로그램(Windows) 쪽. 한 과제에서 프로그램 여러 개를 실행 파일 경로로 등록해 같이 쓴다.
 
 구조
-    DesktopSession  이벤트 목록, 화면 요소, 조작. 웹 세션과 같은 이름의 기능을 갖는다 (events, elements, settle, pump ...)
+    DesktopHub      등록한 프로그램들의 이벤트를 모으고, 화면 요소와 조작을 프로그램 이름으로 나눠 준다 (session.MultiSession이 씀)
     backend         실제 화면을 다루는 부분. UiaBackend는 pywinauto(UI Automation)를 쓴다. 시험에서는 가짜 backend를 넣는다.
+
+화면 위치는 "win://프로그램 이름/창 제목"으로 적는다 (웹의 주소 자리).
 
 요소 정보(facts)는 웹과 같은 이름을 쓰고(tag, role, label, text, type ...), 데스크톱 전용 값은 uia에 넣는다.
     {"tag": "button", "role": "button", "label": "저장", "text": "저장", "id": "btnSave",
@@ -42,8 +44,12 @@ MAX_VALUE = 2000
 KEYS = {"Enter": "{ENTER}", "Tab": "{TAB}", "Escape": "{ESC}", "Esc": "{ESC}"}
 
 
-def win_url(title: str) -> str:
-    return PREFIX + (title or "")
+def win_url(app: str, title: str) -> str:
+    return f"{PREFIX}{app}/{title or ''}"
+
+
+def app_of(url: str) -> str:
+    return (url or "")[len(PREFIX):].split("/", 1)[0] if is_win(url) else ""
 
 
 def literal_keys(text: str) -> str:
@@ -52,7 +58,10 @@ def literal_keys(text: str) -> str:
 
 
 def title_of(url: str) -> str:
-    return (url or "")[len(PREFIX):] if is_win(url) else ""
+    if not is_win(url):
+        return ""
+    rest = (url or "")[len(PREFIX):]
+    return rest.split("/", 1)[1] if "/" in rest else rest
 
 
 def is_win(url: str | None) -> bool:
@@ -124,89 +133,84 @@ def parse_controls_dump(text: str) -> list[dict[str, Any]]:
     return out
 
 
-class DesktopSession:
-    """데스크톱 프로그램 창 하나 + 녹화 이벤트 목록. browser.Session과 같은 쓰임새.
+class DesktopHub:
+    """등록한 데스크톱 프로그램들. 이벤트는 넘겨받은 목록(events)에 시간 순서로 쌓는다 (웹 이벤트와 같은 목록).
 
-    events 항목 kind: click | input | select | press (화면에서 온 것), nav (창이 바뀜), expect
-    url 자리에 "win://창 제목"을 넣는다. 화면(셀렉터 키의 가운데 이름)은 창 제목에서 만든다.
+    events 항목: click | input | select | press (화면에서 온 것), nav (창이 바뀜). 모두 target(프로그램 이름)과
+    url("win://이름/창 제목")을 갖는다.
     """
 
-    kind = "desktop"
-
-    def __init__(self, backend: Any):
+    def __init__(self, backend: Any, events: list[dict[str, Any]]):
         self.b = backend
-        self.events: list[dict[str, Any]] = []
-        self._title = backend.window_title()
+        self.events = events
+        self.titles: dict[str, str] = {}
+        self.front: str | None = None  # 사람이 마지막으로 만진 프로그램
         self._told: str | None = None
-        self._nav()
+
+    def add(self, name: str, path: str) -> None:
+        """프로그램을 등록한다. 떠 있으면 그 창에 붙고, 없으면 실행한다."""
+        self.b.add_app(name, path)
+        self.titles[name] = self.b.window_title(name)
+        self._nav(name)
+
+    def names(self) -> list[str]:
+        return list(self.titles)
 
     # ---- 이벤트 ---------------------------------------------------------------
-    def _nav(self) -> None:
-        self.events.append({"kind": "nav", "url": win_url(self._title), "t": int(time.time() * 1000), "seq": len(self.events)})
+    def _nav(self, app: str) -> None:
+        self.events.append({"kind": "nav", "url": win_url(app, self.titles[app]), "target": app,
+                            "t": int(time.time() * 1000), "seq": len(self.events)})
 
     def _add(self, ev: dict[str, Any]) -> None:
-        if ev.get("kind") == "window":
-            if ev.get("title") and ev["title"] != self._title:
-                self._title = ev["title"]
-                self._nav()
+        app = ev.pop("app", None)
+        if app not in self.titles:
             return
+        if ev.get("kind") == "window":
+            if ev.get("title") and ev["title"] != self.titles[app]:
+                self.titles[app] = ev["title"]
+                self._nav(app)
+            return
+        self.front = app
         ev.setdefault("t", int(time.time() * 1000))
-        ev.setdefault("url", win_url(ev.pop("window", None) or self._title))
+        ev["url"] = win_url(app, ev.pop("window", None) or self.titles[app])
+        ev["target"] = app
         ev["seq"] = len(self.events)
         self.events.append(ev)
 
-    def _drain(self) -> None:
+    def drain(self) -> None:
         for ev in self.b.poll():
             self._add(ev)
 
-    def _sync_title(self) -> None:
-        try:
-            title = self.b.window_title()
-        except Exception:
-            return
-        if title and title != self._title:
-            self._title = title
-            self._nav()
-
-    # ---- 웹 세션과 같은 이름 ----------------------------------------------------
-    @property
-    def closed(self) -> bool:
-        try:
-            return not self.b.alive()
-        except Exception:
-            return True
+    def sync_titles(self) -> None:
+        for app in list(self.titles):
+            try:
+                title = self.b.window_title(app)
+            except Exception:
+                continue
+            if title and title != self.titles[app]:
+                self.titles[app] = title
+                self._nav(app)
 
     def trouble(self) -> str | None:
-        """녹화가 지켜보다가 난 오류 (있으면 한 번 알려 준다)."""
+        """녹화가 지켜보다가 난 오류 (새로 생겼을 때 한 번만 알려 준다)."""
         err = getattr(self.b, "last_error", None)
         if err and err != self._told:
             self._told = err
             return err
         return None
 
-    def location(self) -> str:
-        return win_url(self._title)
+    # ---- 프로그램 하나에 대한 일 --------------------------------------------------
+    def alive(self, app: str) -> bool:
+        try:
+            return bool(self.b.alive(app))
+        except Exception:
+            return False
 
-    def title(self) -> str:
-        return self._title
+    def location(self, app: str) -> str:
+        return win_url(app, self.titles.get(app, ""))
 
-    def pump(self, ms: int = 200) -> None:
-        end = time.monotonic() + ms / 1000
-        while True:
-            self._drain()
-            left = end - time.monotonic()
-            if left <= 0:
-                break
-            time.sleep(min(0.05, left))
-
-    def settle(self) -> None:
-        """조작 직후 창이 바뀌거나 값이 들어오는 것을 기다린다."""
-        self.pump(500)
-        self._sync_title()
-        self._drain()
-
-    def elements(self) -> list[dict[str, Any]]:
-        els = self.b.elements()
+    def elements(self, app: str) -> list[dict[str, Any]]:
+        els = self.b.elements(app)
         counts: dict[tuple, int] = {}
         for i, e in enumerate(els):
             e["idx"] = i
@@ -215,19 +219,19 @@ class DesktopSession:
             counts[ident] = e["nth_of_type"] + 1
         return els
 
-    def screenshot(self) -> bytes | None:
+    def screenshot(self, app: str) -> bytes | None:
         try:
-            return self.b.screenshot()
+            return self.b.screenshot(app)
         except Exception:
             return None
 
-    def has_text(self, text: str) -> bool:
-        return self.b.has_text(text)
+    def has_text(self, app: str, text: str) -> bool:
+        return self.b.has_text(app, text)
 
-    def act(self, el: dict[str, Any], do: str, value: str | None = None, key: str | None = None) -> None:
+    def act(self, app: str, el: dict[str, Any], do: str, value: str | None = None, key: str | None = None) -> None:
         """스튜디오가 직접 하는 조작 (말로 지시하기). 화면에서 실제로 하고, 같은 내용을 이벤트로 남긴다."""
-        self._drain()
-        self.b.act(el, do, value if do != "press" else (key or "Enter"))
+        self.drain()
+        self.b.act(app, el, do, value if do != "press" else (key or "Enter"))
         facts = {k: v for k, v in el.items() if k != "idx"}
         if do == "click":
             ev: dict[str, Any] = {"kind": "click", "el": facts}
@@ -240,6 +244,7 @@ class DesktopSession:
             ev = {"kind": "press", "el": facts, "key": key or "Enter"}
         else:
             raise ValueError(f"데스크톱에서 할 수 없는 조작: {do}")
+        ev["app"] = app
         self._add(ev)
 
     def close(self) -> None:
@@ -251,53 +256,45 @@ class DesktopSession:
 
 
 # ---- 실제 Windows 화면 (pywinauto UI Automation) --------------------------------------------
-class UiaBackend:
-    """떠 있는 창에 붙어서 요소 읽기, 조작, 사람의 조작 지켜보기(녹화)를 한다.
+class _App:
+    def __init__(self, name: str, path: str):
+        self.name, self.path = name, path
+        self.exe = path.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+        self.pids: set[int] = set()
+        self.hwnd: Any = None
+        self.sent_title: str | None = None
+        self.wrappers: list[Any] = []
 
+
+class UiaBackend:
+    """등록한 프로그램들의 창에 붙어서 요소 읽기, 조작, 사람의 조작 지켜보기(녹화)를 한다.
+
+    프로그램은 실행 파일 경로로 등록한다. 같은 실행 파일 이름의 프로세스가 떠 있으면 그 창에 붙고, 없으면 실행한다.
     녹화는 화면을 가로채지 않고 지켜보기만 한다: 마우스 왼쪽 버튼이 눌린 순간 그 자리의 요소를 읽고,
     글자 입력은 키를 하나하나 기록하지 않고 입력칸의 값이 바뀐 것을 읽는다. 비밀번호 칸은 값을 읽지 않는다.
+    등록하지 않은 프로그램(스튜디오 창 포함)에서 한 조작은 기록하지 않는다.
     """
 
-    def __init__(self, title_part: str | None = None, start: str | None = None, timeout: float = 20.0):
+    def __init__(self, timeout: float = 20.0):
         import ctypes
 
         if not hasattr(ctypes, "WinDLL"):
             raise RuntimeError("데스크톱 프로그램 녹화는 Windows에서만 됩니다")
         try:
-            from pywinauto import Application, Desktop
+            import pywinauto  # noqa: F401
         except ImportError as exc:
             raise RuntimeError('pywinauto가 없습니다. 명령 창에서 pip install "pywinauto>=0.6.8" pillow 를 실행해 주세요') from exc
         self._ctypes = ctypes
         self._load_win32()
+        self.timeout = timeout
+        self._apps: dict[str, _App] = {}
         self._q: collections.deque = collections.deque(maxlen=5000)
         self._stop = threading.Event()
         self._suppress = False
-        self._wrappers: list[Any] = []
+        self._pid_t = 0.0
         self.errors = 0
         self.last_error: str | None = None
-        self._sent_title: str | None = None
-        title_part = (title_part or "").strip()
-        if not title_part and not start:
-            raise ValueError("창 제목(일부)이나 실행 명령 중 하나는 넣어 주세요")
-        app = None
-        if start:
-            app = Application(backend="uia").start(start, timeout=timeout)
-        if title_part:
-            wrapper = self._wait_window(Desktop, title_part, timeout)
-        else:
-            spec = app.top_window()
-            spec.wait("visible", timeout=timeout)
-            wrapper = spec.wrapper_object()
-        self.pid = wrapper.process_id()
-        self.hwnd = wrapper.handle
-        if not self.hwnd:
-            raise LookupError("프로그램 창의 번호(핸들)를 읽지 못했습니다")
-        try:
-            wrapper.set_focus()
-        except Exception:
-            pass
-        self._thread = threading.Thread(target=self._watch, name="a360studio-desktop-watch", daemon=True)
-        self._thread.start()
+        self._thread: threading.Thread | None = None
 
     def _load_win32(self) -> None:
         """Win32 함수를 형식을 정해서 부른다 (64비트에서 창 번호가 잘리거나 음수로 읽히지 않게)."""
@@ -316,27 +313,58 @@ class UiaBackend:
         u.GetAsyncKeyState.restype = ctypes.c_short
         u.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
         u.GetSystemMetrics.argtypes = [ctypes.c_int]
-        k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-        k.OpenProcess.restype = wt.HANDLE
-        k.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+        k.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+        k.CreateToolhelp32Snapshot.restype = wt.HANDLE
         k.CloseHandle.argtypes = [wt.HANDLE]
-        self._user32, self._kernel32, self._wt = u, k, wt
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
+                        ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", wt.LONG), ("dwFlags", wt.DWORD),
+                        ("szExeFile", wt.WCHAR * 260)]
+
+        k.Process32FirstW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        k.Process32FirstW.restype = wt.BOOL
+        k.Process32NextW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        k.Process32NextW.restype = wt.BOOL
+        self._user32, self._kernel32, self._wt, self._PE = u, k, wt, PROCESSENTRY32W
         self._click_vk = 0x02 if u.GetSystemMetrics(23) else 0x01  # 마우스 왼쪽/오른쪽을 바꿔 쓰는 설정
 
-    @staticmethod
-    def _wait_window(Desktop: Any, title_part: str, timeout: float) -> Any:
-        pat = ".*" + re.escape(title_part) + ".*"
-        end = time.monotonic() + timeout
-        while True:
-            wins = [w for w in Desktop(backend="uia").windows(title_re=pat, visible_only=True)
-                    if "A360 스튜디오" not in (w.window_text() or "")]
-            if wins:
-                return wins[0]
-            if time.monotonic() > end:
-                raise LookupError(f"제목에 '{title_part}'가 들어간 창을 찾지 못했습니다. 프로그램이 떠 있는지 확인해 주세요")
-            time.sleep(0.5)
+    # ---- 프로세스와 창 ---------------------------------------------------------
+    def _processes(self) -> dict[int, str]:
+        """지금 떠 있는 프로세스: 번호 -> 실행 파일 이름(소문자)."""
+        out: dict[int, str] = {}
+        snap = self._kernel32.CreateToolhelp32Snapshot(0x2, 0)
+        if not snap or snap == self._wt.HANDLE(-1).value:
+            return out
+        try:
+            pe = self._PE()
+            pe.dwSize = self._ctypes.sizeof(self._PE)
+            ok = self._kernel32.Process32FirstW(snap, self._ctypes.byref(pe))
+            while ok:
+                out[int(pe.th32ProcessID)] = pe.szExeFile.lower()
+                ok = self._kernel32.Process32NextW(snap, self._ctypes.byref(pe))
+        finally:
+            self._kernel32.CloseHandle(snap)
+        return out
 
-    # ---- 창 ------------------------------------------------------------------
+    def _refresh_pids(self) -> None:
+        procs = self._processes()
+        for app in self._apps.values():
+            app.pids = {pid for pid, exe in procs.items() if exe == app.exe}
+        self._pid_t = time.monotonic()
+
+    def _app_of_pid(self, pid: int) -> _App | None:
+        for app in self._apps.values():
+            if pid in app.pids:
+                return app
+        if pid and time.monotonic() - self._pid_t > 1.0:  # 새로 뜬 프로세스일 수 있다 (1초에 한 번만 다시 센다)
+            self._refresh_pids()
+            for app in self._apps.values():
+                if pid in app.pids:
+                    return app
+        return None
+
     def _text_of(self, hwnd: Any) -> str:
         if not hwnd:
             return ""
@@ -352,39 +380,78 @@ class UiaBackend:
         self._user32.GetWindowThreadProcessId(hwnd, self._ctypes.byref(pid))
         return pid.value
 
-    def _in_front(self) -> bool:
-        return self._pid_of(self._user32.GetForegroundWindow()) == self.pid
+    def _front_app(self) -> _App | None:
+        return self._app_of_pid(self._pid_of(self._user32.GetForegroundWindow()))
 
-    def _win(self) -> Any:
+    def _find_window(self, app: _App) -> Any:
+        """이 프로그램의 보이는 창 하나 (제목 있는 것 먼저)."""
         from pywinauto import Desktop
+
+        wins = []
+        for w in Desktop(backend="uia").windows(visible_only=True):
+            try:
+                if w.process_id() in app.pids and w.handle:
+                    wins.append(w)
+            except Exception:
+                continue
+        wins.sort(key=lambda w: not (w.window_text() or "").strip())
+        return wins[0] if wins else None
+
+    def add_app(self, name: str, path: str) -> None:
+        from pywinauto import Application
+
+        path = (path or "").strip().strip('"')
+        if not path:
+            raise ValueError("프로그램의 실행 파일 경로를 넣어 주세요 (예: C:\\Program Files\\...\\app.exe)")
+        app = _App(name, path)
+        if not app.exe.endswith(".exe"):
+            raise ValueError(f"실행 파일(.exe) 경로가 아닙니다: {path}")
+        self._apps[name] = app
+        try:
+            self._refresh_pids()
+            if not app.pids:  # 떠 있지 않으면 실행한다
+                Application(backend="uia").start(f'"{path}"', timeout=self.timeout)
+            end = time.monotonic() + self.timeout
+            win = None
+            while win is None:
+                self._refresh_pids()
+                win = self._find_window(app) if app.pids else None
+                if win is None:
+                    if time.monotonic() > end:
+                        raise LookupError(f"'{app.exe}'의 창을 찾지 못했습니다. 프로그램이 켜져서 창이 보이는지 확인해 주세요")
+                    time.sleep(0.5)
+            app.hwnd = win.handle
+        except Exception:
+            self._apps.pop(name, None)
+            raise
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._watch, name="a360studio-desktop-watch", daemon=True)
+            self._thread.start()
+
+    def _win(self, app: _App) -> Any:
         from pywinauto.controls.uiawrapper import UIAWrapper
         from pywinauto.uia_element_info import UIAElementInfo
 
-        if not self.hwnd or not self._user32.IsWindow(self.hwnd):
-            wins = [w for w in Desktop(backend="uia").windows(process=self.pid, visible_only=True) if w.handle]
-            if not wins:
-                raise LookupError("프로그램 창이 닫혔습니다")
-            self.hwnd = wins[0].handle
-        return UIAWrapper(UIAElementInfo(self.hwnd))
+        if not app.hwnd or not self._user32.IsWindow(app.hwnd):
+            self._refresh_pids()
+            win = self._find_window(app)
+            if win is None:
+                raise LookupError(f"'{app.name}' 프로그램 창이 닫혔습니다")
+            app.hwnd = win.handle
+        return UIAWrapper(UIAElementInfo(app.hwnd))
 
-    def window_title(self) -> str:
-        if not self._user32.IsWindow(self.hwnd):
+    def window_title(self, name: str) -> str:
+        app = self._apps[name]
+        if not app.hwnd or not self._user32.IsWindow(app.hwnd):
             try:
-                self._win()
+                self._win(app)
             except Exception:
                 return ""
-        return self._text_of(self.hwnd)
+        return self._text_of(app.hwnd)
 
-    def alive(self) -> bool:
-        h = self._kernel32.OpenProcess(0x1000, False, self.pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return bool(self._user32.IsWindow(self.hwnd))
-        try:
-            code = self._wt.DWORD(0)
-            self._kernel32.GetExitCodeProcess(h, self._ctypes.byref(code))
-            return code.value == 259  # STILL_ACTIVE
-        finally:
-            self._kernel32.CloseHandle(h)
+    def alive(self, name: str) -> bool:
+        self._refresh_pids()
+        return bool(self._apps[name].pids)
 
     # ---- 요소 ----------------------------------------------------------------
     @staticmethod
@@ -395,11 +462,11 @@ class UiaBackend:
         except Exception:
             return True
 
-    def _scan(self) -> list[tuple[Any, dict[str, Any]]]:
+    def _scan(self, app: _App) -> list[tuple[Any, dict[str, Any]]]:
         """지금 창의 요소 전부 (wrapper, facts). index는 같은 종류, 같은 클래스 가운데 몇 번째인지(found_index)."""
         out: list[tuple[Any, dict[str, Any]]] = []
         counts: dict[tuple, int] = {}
-        for w in self._win().descendants():
+        for w in self._win(app).descendants():
             info = w.element_info
             try:
                 ct, cls = info.control_type, info.class_name or ""
@@ -413,22 +480,23 @@ class UiaBackend:
                                       password=ct in EDITABLE and self._is_password(info), index=idx if cls else None)))
         return out
 
-    def _index_of(self, info: Any) -> int | None:
+    def _index_of(self, info: Any, app: _App) -> int | None:
         """같은 종류, 같은 클래스 가운데 몇 번째인지. pywinauto가 found_index를 셀 때와 같은 방법으로 센다."""
         from pywinauto.uia_element_info import UIAElementInfo
 
         ct, cls = info.control_type, info.class_name
-        if not cls:
+        if not cls or not app.hwnd:
             return None
-        for i, e in enumerate(UIAElementInfo(self.hwnd).descendants(control_type=ct, class_name=cls)):
+        for i, e in enumerate(UIAElementInfo(app.hwnd).descendants(control_type=ct, class_name=cls)):
             if e == info:
                 return i
         return None
 
-    def elements(self) -> list[dict[str, Any]]:
+    def elements(self, name: str) -> list[dict[str, Any]]:
+        app = self._apps[name]
         els: list[dict[str, Any]] = []
-        self._wrappers = []
-        for w, facts in self._scan():
+        app.wrappers = []
+        for w, facts in self._scan(app):
             try:
                 if not w.is_visible():
                     continue
@@ -437,15 +505,16 @@ class UiaBackend:
             if facts["uia"]["control_type"] == "Text" and not facts["label"]:
                 continue
             els.append(facts)
-            self._wrappers.append(w)
+            app.wrappers.append(w)
             if len(els) >= MAX_ELEMENTS:
                 break
         return els
 
-    def has_text(self, text: str) -> bool:
-        if text in self.window_title():
+    def has_text(self, name: str, text: str) -> bool:
+        app = self._apps[name]
+        if text in self.window_title(name):
             return True
-        for w in self._win().descendants():
+        for w in self._win(app).descendants():
             try:
                 info = w.element_info
                 if info.control_type not in EDITABLE and text in (info.name or ""):
@@ -454,20 +523,21 @@ class UiaBackend:
                 continue
         return False
 
-    def screenshot(self) -> bytes | None:
-        img = self._win().capture_as_image()
+    def screenshot(self, name: str) -> bytes | None:
+        img = self._win(self._apps[name]).capture_as_image()
         if img is None:
             return None
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return buf.getvalue()
 
-    def act(self, el: dict[str, Any], do: str, value: str | None = None) -> None:
-        w = self._wrappers[el["idx"]]
+    def act(self, name: str, el: dict[str, Any], do: str, value: str | None = None) -> None:
+        app = self._apps[name]
+        w = app.wrappers[el["idx"]]
         self._suppress = True
         try:
-            try:  # 스튜디오 창이 앞에 있으면 클릭이 스튜디오에 떨어진다. 업무 프로그램을 앞으로 가져온다
-                self._win().set_focus()
+            try:  # 다른 창이 앞에 있으면 클릭이 그 창에 떨어진다. 이 프로그램을 앞으로 가져온다
+                self._win(app).set_focus()
                 time.sleep(0.2)
             except Exception:
                 pass
@@ -491,7 +561,7 @@ class UiaBackend:
             time.sleep(0.3)
         finally:
             self._q.clear()
-            self._sent_title = None
+            app.sent_title = None
             self._suppress = False
 
     # ---- 사람의 조작 지켜보기 (녹화) ---------------------------------------------
@@ -501,8 +571,9 @@ class UiaBackend:
             out.append(self._q.popleft())
         return out
 
-    def _put(self, ev: dict[str, Any]) -> None:
+    def _put(self, app: _App, ev: dict[str, Any]) -> None:
         ev["t"] = int(time.time() * 1000)
+        ev["app"] = app.name
         self._q.append(ev)
 
     def _watch(self) -> None:
@@ -542,29 +613,34 @@ class UiaBackend:
         if down and not was_down:
             self._on_click(st)
         f = st["focus"]
-        if enter and not was_enter and f is not None and f["edit"] and self._in_front():
-            self._read_focus(st)
-            self._put({"kind": "press", "el": f["facts"], "key": "Enter", "window": self._text_of(self.hwnd)})
-        if f is not None and f["secret"] and not f["typed"] and self._in_front():
-            if any(self._key(vk) for vk in (*range(0x30, 0x5B), *range(0x60, 0x70), *range(0xBA, 0xE0))):
-                f["typed"] = True  # 비밀번호 칸: 값은 읽지 않고 '무언가 넣었다'는 것만 남긴다
-                self._put({"kind": "input", "el": f["facts"], "value": None, "secret": True,
-                           "window": self._text_of(self.hwnd)})
+        if f is not None and (enter and not was_enter and f["edit"] or f["secret"] and not f["typed"]):
+            if self._front_app() is f["app"]:  # 다른 프로그램에서 친 것은 세지 않는다
+                if enter and not was_enter and f["edit"]:
+                    self._read_focus(st)
+                    self._put(f["app"], {"kind": "press", "el": f["facts"], "key": "Enter",
+                                         "window": self._text_of(f["app"].hwnd)})
+                if f["secret"] and not f["typed"] and any(
+                        self._key(vk) for vk in (*range(0x30, 0x5B), *range(0x60, 0x70), *range(0xBA, 0xE0))):
+                    f["typed"] = True  # 비밀번호 칸: 값은 읽지 않고 '무언가 넣었다'는 것만 남긴다
+                    self._put(f["app"], {"kind": "input", "el": f["facts"], "value": None, "secret": True,
+                                         "window": self._text_of(f["app"].hwnd)})
         if st["n"] % 6 == 0:
             self._check_window()
             self._check_focus(st)
 
-    def _check_window(self) -> None:
+    def _check_window(self) -> _App | None:
         fg = self._user32.GetForegroundWindow()
-        if not fg or self._pid_of(fg) != self.pid:
-            return
+        app = self._app_of_pid(self._pid_of(fg)) if fg else None
+        if app is None:
+            return None
         title = self._text_of(fg)
         if not title:
-            return  # 제목 없는 창(시작 그림, 작은 알림)은 화면으로 치지 않는다
-        self.hwnd = fg
-        if title != self._sent_title:  # 창이 바뀌었거나 같은 창의 제목이 바뀐 때만 알린다
-            self._sent_title = title
-            self._put({"kind": "window", "title": title})
+            return app  # 제목 없는 창(시작 그림, 작은 알림)은 화면으로 치지 않는다
+        app.hwnd = fg
+        if title != app.sent_title:  # 창이 바뀌었거나 같은 창의 제목이 바뀐 때만 알린다
+            app.sent_title = title
+            self._put(app, {"kind": "window", "title": title})
+        return app
 
     def _value(self, info: Any) -> str | None:
         from pywinauto.controls.uiawrapper import UIAWrapper
@@ -579,20 +655,21 @@ class UiaBackend:
         except Exception:
             return None
 
-    def _facts_of(self, info: Any, value: str | None = None) -> dict[str, Any]:
+    def _facts_of(self, info: Any, app: _App, value: str | None = None) -> dict[str, Any]:
         ct = info.control_type
         name = info.name or ""
         if ct in EDITABLE and value and name == value:
             name = ""  # 이름 자리에 들어 있는 값을 돌려주는 프로그램이 있다. 값은 이름으로 쓰지 않는다
         return make_facts(ct, name, info.automation_id or "", info.class_name or "",
-                          password=ct in EDITABLE and self._is_password(info), index=self._index_of(info))
+                          password=ct in EDITABLE and self._is_password(info), index=self._index_of(info, app))
 
     def _check_focus(self, st: dict[str, Any]) -> None:
         from pywinauto.uia_defines import IUIA
         from pywinauto.uia_element_info import UIAElementInfo
 
         info = UIAElementInfo(IUIA().iuia.GetFocusedElement())
-        if info.process_id != self.pid:
+        app = self._app_of_pid(info.process_id)
+        if app is None:
             return
         f = st["focus"]
         if f is not None and f["info"] == info:
@@ -604,8 +681,8 @@ class UiaBackend:
             return
         secret = self._is_password(info)
         value = None if secret else self._value(info)
-        st["focus"] = {"info": info, "facts": self._facts_of(info, value), "secret": secret, "typed": False,
-                       "last": value, "edit": info.control_type == "Edit"}
+        st["focus"] = {"info": info, "app": app, "facts": self._facts_of(info, app, value), "secret": secret,
+                       "typed": False, "last": value, "edit": info.control_type == "Edit"}
 
     def _read_focus(self, st: dict[str, Any]) -> None:
         f = st["focus"]
@@ -614,7 +691,7 @@ class UiaBackend:
         v = self._value(f["info"])
         if v is not None and v != f["last"]:
             f["last"] = v
-            self._put({"kind": "input", "el": f["facts"], "value": v, "window": self._text_of(self.hwnd)})
+            self._put(f["app"], {"kind": "input", "el": f["facts"], "value": v, "window": self._text_of(f["app"].hwnd)})
 
     def _on_click(self, st: dict[str, Any]) -> None:
         from pywinauto.uia_element_info import UIAElementInfo
@@ -622,8 +699,9 @@ class UiaBackend:
         pt = self._wt.POINT()
         self._user32.GetCursorPos(self._ctypes.byref(pt))
         info = UIAElementInfo.from_point(pt.x, pt.y)
-        if info is None or info.process_id != self.pid:
-            return
+        app = self._app_of_pid(info.process_id) if info is not None else None
+        if app is None:
+            return  # 등록하지 않은 프로그램(스튜디오 창 포함)의 클릭
         self._read_focus(st)  # 클릭 전에 치던 글자를 먼저 남긴다
         self._check_window()  # 창이 바뀐 것을 클릭보다 먼저 알린다
         chain = [info]
@@ -633,27 +711,28 @@ class UiaBackend:
                 break
             chain.append(parent)
         types = [c.control_type for c in chain]
-        fg = self._user32.GetForegroundWindow()  # 스튜디오에서 넘어오는 첫 클릭 때는 아직 스튜디오가 앞에 있다
-        window = self._text_of(fg if fg and self._pid_of(fg) == self.pid else self.hwnd) or self._text_of(self.hwnd)
+        fg = self._user32.GetForegroundWindow()  # 다른 창에서 넘어오는 첫 클릭 때는 아직 그 창이 앞에 있다
+        window = (self._text_of(fg) if fg and self._pid_of(fg) in app.pids else "") or self._text_of(app.hwnd)
         combo = next((c for c in chain if c.control_type == "ComboBox"), None)
         item = next((c for c in chain if c.control_type == "ListItem"), None)
-        recent = st["combo"] if st["combo"] and time.monotonic() - st["combo"][1] < 15 else None
+        recent = st["combo"] if st["combo"] and time.monotonic() - st["combo"][1] < 15 and st["combo"][3] is app else None
         st["combo"] = None
         if item is not None and (combo is not None or recent is not None):
-            facts = self._facts_of(combo) if combo is not None else recent[0]
+            facts = self._facts_of(combo, app) if combo is not None else recent[0]
             label = item.name or ""
-            self._put({"kind": "select", "el": facts, "value": label, "label": label,
-                       "window": recent[2] if recent and combo is None else window})
+            self._put(app, {"kind": "select", "el": facts, "value": label, "label": label,
+                            "window": recent[2] if recent and combo is None else window})
             return
         if combo is not None:
-            st["combo"] = (self._facts_of(combo), time.monotonic(), window)  # 펼치기만 한 것. 항목을 고르면 '선택'으로 남긴다
+            # 펼치기만 한 것. 항목을 고르면 '선택'으로 남긴다
+            st["combo"] = (self._facts_of(combo, app), time.monotonic(), window, app)
             return
         target = next((c for c, t in zip(chain, types) if t in CLICKABLE), None)
         if target is None:
             if types[0] in EDITABLE or types[0] not in KINDS or not (info.name or "").strip():
                 return  # 입력칸에 커서를 놓는 클릭, 빈 곳 클릭은 남기지 않는다
             target = info
-        self._put({"kind": "click", "el": self._facts_of(target), "window": window})
+        self._put(app, {"kind": "click", "el": self._facts_of(target, app), "window": window})
 
     def close(self) -> None:
         self._stop.set()

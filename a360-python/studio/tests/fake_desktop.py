@@ -52,38 +52,47 @@ def _facts(c: dict[str, Any], index: int) -> dict[str, Any]:
 
 
 class FakeDesktop:
-    """스튜디오 backend."""
+    """스튜디오 backend. 프로그램을 실행 파일 경로로 등록한다 (여기서는 경로마다 가짜 프로그램 하나)."""
 
-    def __init__(self, app: FakeApp | None = None) -> None:
-        self.app = app or FakeApp()
+    def __init__(self) -> None:
+        self.apps: dict[str, FakeApp] = {}
+        self.paths: dict[str, str] = {}
         self.queue: list[dict[str, Any]] = []
         self.closed = False
-        self._controls: list[dict[str, Any]] = []
+        self.last_error = None
+        self._controls: dict[str, list[dict[str, Any]]] = {}
 
-    def window_title(self) -> str:
-        return self.app.window
+    def add_app(self, name: str, path: str) -> None:
+        if not path.lower().endswith(".exe"):
+            raise ValueError(f"실행 파일(.exe) 경로가 아닙니다: {path}")
+        self.apps[name] = FakeApp()
+        self.paths[name] = path
 
-    def alive(self) -> bool:
+    def window_title(self, name: str) -> str:
+        return self.apps[name].window
+
+    def alive(self, name: str) -> bool:
         return not self.closed
 
-    def elements(self) -> list[dict[str, Any]]:
-        self._controls = self.app.controls()
+    def elements(self, name: str) -> list[dict[str, Any]]:
+        self._controls[name] = self.apps[name].controls()
         counts: dict[tuple, int] = {}
         out = []
-        for c in self._controls:
+        for c in self._controls[name]:
             k = (c["ct"], c["cls"])
             out.append(_facts(c, counts.get(k, 0)))
             counts[k] = counts.get(k, 0) + 1
         return out
 
-    def has_text(self, text: str) -> bool:
-        return text in self.app.window or any(text in c["name"] for c in self.app.controls())
+    def has_text(self, name: str, text: str) -> bool:
+        app = self.apps[name]
+        return text in app.window or any(text in c["name"] for c in app.controls())
 
-    def screenshot(self) -> bytes | None:
+    def screenshot(self, name: str) -> bytes | None:
         return None
 
-    def act(self, el: dict[str, Any], do: str, value: str | None = None) -> None:
-        self.app.do(self._controls[el["idx"]], do, value)
+    def act(self, name: str, el: dict[str, Any], do: str, value: str | None = None) -> None:
+        self.apps[name].do(self._controls[name][el["idx"]], do, value)
 
     def poll(self) -> list[dict[str, Any]]:
         out, self.queue = self.queue, []
@@ -93,24 +102,22 @@ class FakeDesktop:
         self.closed = True
 
     # ---- 사람이 프로그램에서 직접 하는 조작 (녹화가 지켜보는 것) ----
-    def _find(self, cid: str) -> dict[str, Any]:
-        els = self.elements()
-        i = next(i for i, c in enumerate(self._controls) if (c["auto_id"] or c["name"]) == cid)
-        return {**els[i], "_c": self._controls[i]}
-
-    def user(self, do: str, cid: str, value: str | None = None) -> None:
-        el = self._find(cid)
-        c = el.pop("_c")
-        window = self.app.window
-        self.app.do(c, do, value)
+    def user(self, name: str, do: str, cid: str, value: str | None = None) -> None:
+        app = self.apps[name]
+        els = self.elements(name)
+        i = next(i for i, c in enumerate(self._controls[name]) if (c["auto_id"] or c["name"]) == cid)
+        el, c = els[i], self._controls[name][i]
+        window = app.window
+        app.do(c, do, value)
         if do == "fill":
             secret = bool(c.get("password"))
-            self.queue.append({"kind": "input", "el": el, "value": None if secret else value, "secret": secret, "window": window})
+            ev = {"kind": "input", "el": el, "value": None if secret else value, "secret": secret}
         elif do == "select":
-            self.queue.append({"kind": "select", "el": el, "value": value, "label": value, "window": window})
+            ev = {"kind": "select", "el": el, "value": value, "label": value}
         else:
-            self.queue.append({"kind": "click", "el": el, "window": window})
-        self.queue.append({"kind": "window", "title": self.app.window})
+            ev = {"kind": "click", "el": el}
+        self.queue.append({**ev, "app": name, "window": window})
+        self.queue.append({"kind": "window", "app": name, "title": app.window})
 
 
 # ---- 만들어진 과제 코드 쪽: a360kit.desktop.Window가 쓰는 pywinauto 모양 흉내 ----
@@ -138,8 +145,8 @@ class _El:
 
 
 class FakeSpec:
-    def __init__(self, app: FakeApp, title_re: str, crit: dict[str, Any] | None = None):
-        self.app, self.title_re, self.crit = app, title_re, crit
+    def __init__(self, app: FakeApp, title_re: str | None, crit: dict[str, Any] | None = None):
+        self.app, self.title_re, self.crit = app, title_re or ".*", crit
 
     def _window_ok(self) -> bool:
         return bool(re.match(self.title_re, self.app.window))
@@ -171,6 +178,9 @@ class FakeSpec:
             class W:
                 def window_text(self) -> str:
                     return app.window
+
+                def set_focus(self) -> None:
+                    app.fronted = getattr(app, "fronted", 0) + 1
             return W()
         return _El(self.app, self._matches()[0])
 

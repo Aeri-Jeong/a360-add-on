@@ -47,8 +47,9 @@ API_GUIDE_DESKTOP = """a360kit 데스크톱 프로그램 과제 코드 규칙 (�
 - @task 를 붙인 def run(ctx, inputs): 함수가 정확히 1개. 결과는 dict로 return.
 - 업무 단위마다 with step("이름"): 블록. 실패하면 어느 step에서 멈췄는지 기록된다.
 - selectors = FileSelectorProvider(Path(__file__).with_name("selectors.json"))
-  win = desktop.attach(ctx, title_re=WINDOW_TITLE_RE, start=START_CMD, selectors=selectors)  # 떠 있는 창에 붙는다
-  다른 창(대화 상자, 다음 화면 창)으로 넘어가면 win = desktop.attach(ctx, title_re="^창 제목$", selectors=selectors) 로 다시 잡는다.
+  win = desktop.attach(ctx, path=프로그램_PATH, selectors=selectors)  # 실행 파일 경로로 찾는다. 떠 있으면 붙고 없으면 실행한다
+  같은 프로그램의 다른 창(대화 상자, 다음 화면 창)으로 넘어가면 win = desktop.attach(ctx, path=프로그램_PATH, title_re="^창 제목$", selectors=selectors) 로 다시 잡는다.
+  다른 프로그램이나 브라우저를 쓰다가 돌아올 때는 win.front() 로 창을 앞으로 가져온다.
 - 화면 요소는 '셀렉터 키'로만 가리킨다 (아래 목록에 있는 키만).
   win.click(키), win.click(키, critical=True)  # 저장, 승인처럼 되돌릴 수 없는 클릭
   win.type(키, 값)  # 입력칸에 값 넣기
@@ -56,7 +57,6 @@ API_GUIDE_DESKTOP = """a360kit 데스크톱 프로그램 과제 코드 규칙 (�
   win.locate(키) -> pywinauto 요소 (select("항목 글자"), type_keys("{ENTER}"), get_toggle_state(), item_count(), texts() 등)
   win.keys("^s")  # 창에 단축키 보내기
   win.expect(title="창 제목 일부", visible=키, value=(키, 값))  # 기대한 화면인지 확인. 창이나 화면이 바뀌는 조작 뒤에 넣는다
-- 웹용 기능(web.open, page.*)은 쓰지 않는다.
 - 입력값은 inputs["이름"] 또는 inputs.get("이름", 기본값). 로그인 ID와 비밀번호는 ctx.secret("시스템").user / .password. 값을 코드에 적지 않는다.
 - 업무상 정상적인 중단(데이터 없음 등)은 raise BusinessError("이유", code="NO_DATA").
 - 조건: if 문. 예외: try/except는 꼭 필요할 때만, 삼키지 말고 다시 raise. 화면이 늦게 뜨면 time.sleep 대신 win.expect(visible=키, timeout_s=초)로 기다린다.
@@ -76,11 +76,25 @@ _ROLE_DRAFT = "너는 A360 RPA 업무를 Python(a360kit)으로 옮기는 개발�
 _ROLE_REPAIR = "너는 A360 RPA Python(a360kit) 과제 코드를 고치는 개발자다. 시험 실행에서 실패한 단계만 고치고, 잘 된 단계는 그대로 둔다.\n"
 
 
-def system_for(kind: str, desktop: bool = False) -> str:
-    """LLM에게 주는 규칙. kind: draft(초안) | repair(고치기). 데스크톱 프로그램 과제는 규칙이 다르다."""
-    if not desktop:
+API_GUIDE_MIXED = """여러 대상을 오가는 과제 규칙
+- 이 과제는 사이트와 데스크톱 프로그램을 섞어 쓴다. 대상마다 변수 하나를 쓴다 (지금 코드의 변수 이름을 그대로 쓴다).
+- 사이트가 여러 개면 첫 사이트만 web.open으로 열고, 나머지는 첫_page.new_tab(주소)로 같은 브라우저의 새 탭에 연다.
+  다른 대상을 쓰다가 그 탭으로 돌아올 때는 page.bring_to_front().
+- 셀렉터 키의 맨 앞 이름이 대상 이름이다. 그 대상의 변수로만 쓴다 (ERP.* 키는 ERP 사이트의 page로, SAP.* 키는 SAP 프로그램의 win으로).
+- ctx.secret(대상 이름)으로 대상마다 다른 계정을 받는다.
+- 한 대상에서 읽은 값을 다른 대상에 넣을 때는 Python 변수에 담아 넘긴다.
+"""
+
+
+def system_for(kind: str, kinds: set[str] | None = None, multi: bool = False) -> str:
+    """LLM에게 주는 규칙. kind: draft(초안) | repair(고치기). kinds: 과제에 있는 대상 종류 {"web", "desktop"}."""
+    kinds = kinds or {"web"}
+    if kinds == {"web"} and not multi:
         return SYSTEM_DRAFT if kind == "draft" else SYSTEM_REPAIR
-    return (_ROLE_DRAFT if kind == "draft" else _ROLE_REPAIR) + API_GUIDE_DESKTOP + "\n" + ANSWER_FORMAT
+    guide = (API_GUIDE + "\n" if "web" in kinds else "") + (API_GUIDE_DESKTOP + "\n" if "desktop" in kinds else "")
+    if len(kinds) > 1 or multi:
+        guide += API_GUIDE_MIXED + "\n"
+    return (_ROLE_DRAFT if kind == "draft" else _ROLE_REPAIR) + guide + ANSWER_FORMAT
 
 
 # ---- 질문 만들기 ---------------------------------------------------------------------
@@ -114,6 +128,8 @@ def _action_line(i: int, a: dict[str, Any], input_names: dict[str, str]) -> str:
         line = f"{i}. {do} {key}"
     if do == "goto" and is_win(a.get("url")):
         line = f"{i}. 창이 바뀜 -> '{title_of(a['url'])}'"
+    if a.get("target"):
+        line = line.replace(f"{i}. ", f"{i}. [{a['target']}] ", 1)
     if a.get("url_after"):
         nxt = a["url_after"]
         line += f" -> 다음 창 '{title_of(nxt)}'" if is_win(nxt) else f" -> 다음 화면 {re.sub(r'^https?://[^/]+', '', nxt)}"
@@ -125,16 +141,25 @@ def _action_line(i: int, a: dict[str, Any], input_names: dict[str, str]) -> str:
 def input_names_from_code(code: str) -> dict[str, str]:
     """생성된 main.py에서 셀렉터 키 -> 입력 이름을 읽는다 (page.fill(키, inputs['이름']))."""
     out: dict[str, str] = {}
-    for m in re.finditer(r"""(?:page|win)\.(?:fill|locate|type)\(\s*'([^']+)'.*?inputs\['([^']+)'\]""", code):
+    for m in re.finditer(r"""(?:page|win)\w*\.(?:fill|locate|type)\(\s*'([^']+)'.*?inputs\['([^']+)'\]""", code):
         out.setdefault(m.group(1), m.group(2))
     return out
 
 
-def draft_prompt(description: str, b: Builder, code: str, system: str) -> str:
+def draft_prompt(description: str, b: Builder, code: str, system: str,
+                 targets: list[dict[str, Any]] | None = None) -> str:
     names = input_names_from_code(code)
-    lines = ["업무 설명 (사람이 쓴 것):", description.strip() or "(설명 없음. 시연한 그대로 옮기되 화면 확인을 넣는다)", "",
-             f"시스템 이름: {system}  (ctx.secret({system!r}))",
-             f"대상: 데스크톱 프로그램, 처음 창 제목 '{title_of(b.start_url)}'" if is_win(b.start_url) else f"시작 주소: {b.start_url}", "",
+    lines = ["업무 설명 (사람이 쓴 것):", description.strip() or "(설명 없음. 시연한 그대로 옮기되 화면 확인을 넣는다)", ""]
+    if targets and (len(targets) > 1 or targets[0]["kind"] == "desktop"):
+        lines.append("대상 (이름은 셀렉터 키의 맨 앞이고 ctx.secret(이름)의 이름이다):")
+        for t in targets:
+            first = b.starts.get(t["name"]) or ""
+            lines.append(f"- {t['name']}: 데스크톱 프로그램, 처음 창 제목 '{title_of(first)}'" if t["kind"] == "desktop"
+                         else f"- {t['name']}: 사이트, 시작 주소 {t['url']}")
+        lines.append("")
+    else:
+        lines += [f"시스템 이름: {system}  (ctx.secret({system!r}))", f"시작 주소: {b.start_url}", ""]
+    lines += [
              "시연한 조작 (넣은 값은 보안상 빼고, 어느 입력으로 받을지만 적음):"]
     lines += [_action_line(i, a, names) for i, a in enumerate(b.actions, 1)]
     lines += ["", "쓸 수 있는 셀렉터 키와 요소 특징:"] + [_element_line(k, v) for k, v in b.selectors.items()]
@@ -183,7 +208,8 @@ def parse_code_answer(text: str) -> dict[str, Any]:
     return data
 
 
-def validate(code: str, selector_keys: set[str], task_dir: Path, system: str | None = None) -> tuple[list[str], list[str]]:
+def validate(code: str, selector_keys: set[str], task_dir: Path, system: str | list[str] | None = None
+             ) -> tuple[list[str], list[str]]:
     """(막는 문제, 경고). 막는 문제가 있으면 적용하지 않는다."""
     errors: list[str] = []
     warns: list[str] = []
@@ -198,7 +224,7 @@ def validate(code: str, selector_keys: set[str], task_dir: Path, system: str | N
         errors.append(f"@task 함수가 정확히 1개여야 합니다 (지금 {len(tasks)}개)")
     if "step(" not in code:
         errors.append("with step(...) 단계가 없습니다")
-    prefixes = {k.split(".")[0] for k in selector_keys} | ({system} if system else set())
+    prefixes = {k.split(".")[0] for k in selector_keys} | (set([system] if isinstance(system, str) else system or []))
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and KEY_RE.match(node.value):
             if node.value.split(".")[0] in prefixes and node.value not in selector_keys:
@@ -227,13 +253,15 @@ def _regulation(code: str, task_dir: Path) -> list[str]:
     return [f"규정: {f.get('message')} ({f.get('line')}번째 줄)" for f in items if isinstance(f, dict) and f.get("severity") == "block"]
 
 
-def new_selector_entries(new: dict[str, Any], screen: dict[str, Any] | None, system: str) -> tuple[dict[str, Any], list[str]]:
+def new_selector_entries(new: dict[str, Any], screen: dict[str, Any] | None, system: str | list[str]
+                         ) -> tuple[dict[str, Any], list[str]]:
     """LLM이 실패 화면 요소 번호로 고른 새 셀렉터를 저장소 형식으로 만든다."""
     out: dict[str, Any] = {}
     errs: list[str] = []
     by_idx = {e["idx"]: e for e in (screen or {}).get("elements", [])}
+    systems = [system] if isinstance(system, str) else list(system)
     for key, idx in new.items():
-        if not KEY_RE.match(str(key)) or not str(key).startswith(system + "."):
+        if not KEY_RE.match(str(key)) or str(key).split(".")[0] not in systems:
             errs.append(f"새 셀렉터 키 형식이 틀림: {key}")
             continue
         facts = by_idx.get(idx if isinstance(idx, int) else int(idx) if str(idx).isdigit() else -1)
@@ -276,3 +304,18 @@ def screen_from_elements(elements: list[dict[str, Any]], url: str, title: str) -
 
     return {"elements": elements, "lines": [describe(e) for e in elements], "url_path": re.sub(r"^https?://[^/]+", "", url or ""),
             "title": title}
+
+
+def screen_from_parts(parts: list[tuple[str, list[dict[str, Any]]]]) -> dict[str, Any]:
+    """실패 화면이 여러 개(사이트 탭, 프로그램 창)일 때 하나로 합친다. 요소 번호는 이어서 매긴다."""
+    from .guide import describe
+
+    elements: list[dict[str, Any]] = []
+    lines: list[str] = []
+    for title, els in parts:
+        lines.append(f"-- {title} --")
+        for e in els:
+            e = dict(e, idx=len(elements))
+            elements.append(e)
+            lines.append(describe(e))
+    return {"elements": elements, "lines": lines, "url_path": "", "title": parts[0][0] if len(parts) == 1 else "화면 여러 개"}

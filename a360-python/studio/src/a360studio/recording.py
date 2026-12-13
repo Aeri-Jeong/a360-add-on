@@ -4,7 +4,9 @@
     {"do": "click" | "fill" | "select" | "press" | "goto" | "expect",
      "key": "ERP.login.user_id", "value": ..., "label": ..., "secret": "user" | "password" | None,
      "url_after": "https://.../next", "step": "단계 이름", "frame_url": ..., "critical": bool,
-     "text": ... (expect 전용)}
+     "text": ... (expect 전용), "target": 대상 이름 (여러 사이트, 프로그램을 섞은 과제)}
+
+대상(target)이 있는 이벤트는 그 이름을 셀렉터 키의 맨 앞(시스템 이름)으로 쓰고, 화면 이동도 대상마다 따로 따진다.
 """
 from __future__ import annotations
 
@@ -68,8 +70,10 @@ def fingerprint(facts: dict[str, Any]) -> dict[str, Any]:
 class Builder:
     """이벤트를 차례로 넣으면 조작 목록과 셀렉터 사전을 만든다."""
 
-    def __init__(self, system: str | None = None):
+    def __init__(self, system: str | None = None, targets: list[dict[str, Any]] | None = None):
         self.system = system
+        self.targets = list(targets or [])
+        self.starts: dict[str | None, str] = {}  # 대상 -> 처음 위치
         self.actions: list[dict[str, Any]] = []
         self.selectors: dict[str, dict[str, Any]] = {}
         self.start_url: str | None = None
@@ -78,16 +82,16 @@ class Builder:
         self._last_nav_t = 0
 
     # ---- 셀렉터 키 ----------------------------------------------------------
-    def key_for(self, facts: dict[str, Any], url: str) -> str:
+    def key_for(self, facts: dict[str, Any], url: str, target: str | None = None) -> str:
         screen = screen_of(url)
         uia = facts.get("uia")
         if uia and (uia.get("auto_id") or uia.get("title")):  # 몇 번째인지(index)는 읽는 방법에 따라 없을 수 있어 뺀다
             uia = {k: v for k, v in uia.items() if k != "index"}
-        ident = (screen, repr(sorted(uia.items())) if uia else
+        ident = (target, screen, repr(sorted(uia.items())) if uia else
                  facts.get("css") or facts.get("xpath") or repr(sorted(fingerprint(facts).items())))
         if ident in self._ids:
             return self._ids[ident]
-        sys_ = system_slug(self.system, url)
+        sys_ = target or system_slug(self.system, url)
         text = facts.get("text") or ""
         if facts.get("tag") in ("select", "textarea") or text.strip().isdigit():
             text = ""  # 선택 상자의 글자는 옵션 전체, 숫자만 있는 글자는 바뀌는 값이라 이름으로 쓰지 않는다
@@ -111,14 +115,18 @@ class Builder:
         if kind == "popup":
             self.warnings.append("새 창(팝업)이 열렸습니다. 새 창 안의 조작은 아직 녹화하지 않습니다.")
             return
+        tgt = ev.get("target")
         if kind == "expect":
-            self.actions.append({"do": "expect", "text": ev.get("text"), "url": ev.get("url_part"), "step": step})
+            self.actions.append({"do": "expect", "text": ev.get("text"), "url": ev.get("url_part"), "step": step,
+                                 "target": tgt})
             return
         facts = ev.get("el") or {}
         if self.start_url is None and ev.get("url"):
             self.start_url = ev["url"]
-        key = self.key_for(facts, ev.get("url", ""))
-        base = {"key": key, "step": step, "t": ev.get("t", 0), "screen_url": ev.get("url", "")}
+        if tgt not in self.starts and ev.get("url"):
+            self.starts[tgt] = ev["url"]
+        key = self.key_for(facts, ev.get("url", ""), tgt)
+        base = {"key": key, "step": step, "t": ev.get("t", 0), "screen_url": ev.get("url", ""), "target": tgt}
         if ev.get("frame_url"):
             base["frame_url"] = ev["frame_url"]
         tag, itype = facts.get("tag"), facts.get("input_type", "")
@@ -142,18 +150,25 @@ class Builder:
             self.actions.append({"do": "press", **base, "value": ev.get("key", "Enter")})
 
     def _nav(self, ev: dict[str, Any], last: dict[str, Any] | None, step: str | None) -> None:
-        url, t = ev.get("url", ""), ev.get("t", 0)
+        url, t, tgt = ev.get("url", ""), ev.get("t", 0), ev.get("target")
         if self.start_url is None:
             self.start_url = url
+        if tgt not in self.starts:  # 이 대상의 처음 위치
+            self.starts[tgt] = url
             self._last_nav_t = t
             return
+        if last is not None and last.get("target") != tgt:
+            last = None  # 다른 대상에서 한 조작 때문에 바뀐 것이 아니다
+        mine = any(a.get("target") == tgt for a in self.actions)
         if last and last.get("do") in ("click", "press", "select", "goto") and 0 <= t - last.get("t", 0) <= NAV_WINDOW_MS:
             last["url_after"] = url  # 다시 바뀌면(리다이렉트) 마지막 주소로 덮어쓴다
             last["t"] = t
-        elif last is None and self._same_page(url, self.start_url):
+        elif not mine and self._same_page(url, self.starts[tgt]):
             pass
+        elif not mine and tgt is not None:
+            self.starts[tgt] = url  # 아직 아무것도 안 한 대상이 스스로 바뀐 것(로그인 화면으로 넘김 등): 처음 위치로 본다
         else:
-            self.actions.append({"do": "goto", "url": url, "step": step, "t": t})
+            self.actions.append({"do": "goto", "url": url, "step": step, "t": t, "target": tgt})
         self._last_nav_t = t
 
     @staticmethod
@@ -166,13 +181,14 @@ class Builder:
         for i, a in enumerate(self.actions):
             if a.get("secret") == "password" and i > 0:
                 prev = self.actions[i - 1]
-                if prev.get("do") == "fill" and not prev.get("secret") and screen_of(prev.get("screen_url", "")) == screen_of(a.get("screen_url", "")):
+                if prev.get("do") == "fill" and not prev.get("secret") and prev.get("target") == a.get("target") and screen_of(prev.get("screen_url", "")) == screen_of(a.get("screen_url", "")):
                     prev["secret"] = "user"
         return self.actions
 
 
-def build(events: list[dict[str, Any]], system: str | None = None) -> Builder:
-    b = Builder(system)
+def build(events: list[dict[str, Any]], system: str | None = None,
+          targets: list[dict[str, Any]] | None = None) -> Builder:
+    b = Builder(system, targets)
     for ev in events:
         b.add(ev, ev.get("step"))
     b.finish()

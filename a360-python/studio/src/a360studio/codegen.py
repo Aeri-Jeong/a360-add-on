@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import __version__
-from .desk import KEYS, is_win, title_of
+from .desk import KEYS, title_of
 from .recording import Builder, screen_of, slug
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[3] / "task-template"  # 저장소 안에서 실행할 때
@@ -63,108 +63,189 @@ def _title_re(title: str) -> str:
     return "^" + re.escape(title) + "$"
 
 
-def render_desktop(b: Builder, *, mode: str, task_name: str, desktop: dict[str, Any] | None = None
-                   ) -> tuple[str, dict[str, Any], list[str]]:
-    """데스크톱 프로그램 과제의 main.py. 웹과 같은 조작 목록을 a360kit.desktop 호출로 옮긴다."""
-    desktop = desktop or {}
-    sys_name = next(iter(b.selectors), "APP.x.y").split(".")[0] if b.selectors else "APP"
+def _ident(name: str) -> str:
+    return re.sub(r"\W", "_", name)
+
+
+def use_multi(targets: list[dict[str, Any]] | None) -> bool:
+    """대상이 여러 개거나 데스크톱 프로그램이 있으면 여러 대상용 코드로 만든다."""
+    return bool(targets) and (len(targets) > 1 or any(t["kind"] == "desktop" for t in targets))
+
+
+def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any]]
+                 ) -> tuple[str, dict[str, Any], list[str]]:
+    """사이트 여러 개, 데스크톱 프로그램 여러 개를 오가는 과제의 main.py.
+
+    사이트는 한 브라우저의 탭 하나씩(page 변수), 프로그램은 실행 파일 경로로 붙는 창 하나씩(win 변수).
+    대상은 처음 쓰는 자리에서 연다. 다른 대상으로 넘어갈 때는 그 탭이나 창을 앞으로 가져온다.
+    """
+    specs = {t["name"]: t for t in targets}
+    webs = [t["name"] for t in targets if t["kind"] == "web"]
+    desks = [t["name"] for t in targets if t["kind"] == "desktop"]
+    used = [n for n in dict.fromkeys(a.get("target") for a in b.actions) if n in specs]
+    var = {n: ("page" if len(webs) == 1 else f"page_{_ident(n).lower()}") for n in webs}
+    var.update({n: ("win" if len(desks) == 1 else f"win_{_ident(n).lower()}") for n in desks})
+    const = {n: f"{_ident(n).upper()}_{'URL' if specs[n]['kind'] == 'web' else 'PATH'}" for n in specs}
     lines: list[str] = []
     todos: list[str] = list(dict.fromkeys(b.warnings))
     inputs: dict[str, Any] = {}
     used_names: dict[str, int] = {}
-    uses_secret = any(a.get("secret") for a in b.actions)
-    first_title = title_of(b.start_url or "")
-    part = (desktop.get("window") or "").strip()
-    start_re = ".*" + re.escape(part) + ".*" if part else _title_re(first_title)
+    secret_targets = list(dict.fromkeys(a["target"] for a in b.actions if a.get("secret") and a.get("target")))
+    cur: dict[str, str] = {n: b.starts.get(n) or "" for n in specs}
+    opened: list[str] = []
+    title_changed = False
 
     def emit(s: str = "", d: int = 2) -> None:
         lines.append("    " * d + s if s else "")
 
-    def attach(title: str) -> None:
-        emit(f"win = desktop.attach(ctx, title_re={_title_re(title)!r}, selectors=selectors)  # 이 창으로 넘어갔는지")
+    def is_desk(n: str) -> bool:
+        return specs[n]["kind"] == "desktop"
+
+    def open_target(n: str) -> None:
+        emit("", 1)
+        if is_desk(n):
+            emit(f"with step({n + ' 프로그램 창 찾기'!r}):", 1)
+            emit(f"{var[n]} = desktop.attach(ctx, path={const[n]}, selectors=selectors)  # 떠 있으면 붙고, 없으면 실행한다")
+        else:
+            emit(f"with step({n + ' 열기'!r}):", 1)
+            first = next((o for o in opened if not is_desk(o)), None)
+            if first is None:
+                emit(f"{var[n]} = web.open(ctx, {const[n]}, selectors=selectors)")
+            else:
+                emit(f"{var[n]} = {var[first]}.new_tab({const[n]})  # 같은 브라우저의 새 탭 (로그인 상태를 같이 쓴다)")
+        opened.append(n)
+
+    def attach(n: str, title: str) -> None:
+        emit(f"{var[n]} = desktop.attach(ctx, path={const[n]}, title_re={_title_re(title)!r}, selectors=selectors)"
+             "  # 이 창으로 넘어갔는지")
 
     groups: list[tuple[str, list[dict[str, Any]]]] = []
-    cur = b.start_url or ""
+    loc = dict(cur)
     for a in b.actions:
-        name = a.get("step") or f"{screen_of(a.get('screen_url') or cur)} 창"
+        n = a.get("target")
+        if n not in specs:
+            continue
+        name = a.get("step") or f"{n} {screen_of(a.get('screen_url') or loc[n])} {'창' if is_desk(n) else '화면'}"
         if not groups or groups[-1][0] != name:
             groups.append((name, []))
         groups[-1][1].append(a)
-        cur = a.get("url_after") or (a["url"] if a.get("do") == "goto" else cur)
+        loc[n] = a.get("url_after") or (a["url"] if a.get("do") == "goto" else loc[n])
 
-    emit('with step("프로그램 창 찾기"):', 1)
-    emit("win = desktop.attach(ctx, title_re=WINDOW_TITLE_RE, start=START_CMD, selectors=selectors)", 2)
-    cur = b.start_url or ""
-    changed = False
-    for n, (name, acts) in enumerate(groups, 1):
+    prev: str | None = None
+    num = 0
+    for name, acts in groups:
+        for n in dict.fromkeys(a["target"] for a in acts):
+            if n not in opened:
+                open_target(n)
+                prev = n
+        num += 1
         emit("", 1)
-        emit(f"with step({f'{n}. {name}'!r}):", 1)
+        emit(f"with step({f'{num}. {name}'!r}):", 1)
         for a in acts:
-            do, key = a["do"], a.get("key")
+            n, do, key = a["target"], a["do"], a.get("key")
+            v = var[n]
+            if n != prev:  # 다른 대상으로 넘어간다: 그 탭이나 창을 앞으로
+                emit(f"{v}.front()" if is_desk(n) else f"{v}.bring_to_front()")
+                prev = n
+            if a.get("frame_url"):
+                emit(f"# TODO(studio): 이 요소는 iframe({a['frame_url']}) 안에 있다. a360kit Page는 아직 iframe을 직접 다루지 않는다")
+                todos.append(f"iframe 안 요소: {key}")
             if do == "click":
-                emit(f"win.click({key!r}{', critical=True' if a.get('critical') else ''})")
+                emit(f"{v}.click({key!r}{', critical=True' if a.get('critical') else ''})")
             elif do == "fill":
+                fn = "type" if is_desk(n) else "fill"
                 if a.get("secret"):
-                    emit(f"win.type({key!r}, ctx.secret({sys_name!r}).{a['secret']})")
+                    emit(f"{v}.{fn}({key!r}, ctx.secret({n!r}).{a['secret']})")
                 else:
                     nm = _input_name(key, used_names)
                     inputs[nm] = a.get("value") or ""
-                    emit(f"win.type({key!r}, inputs[{nm!r}])")
+                    emit(f"{v}.{fn}({key!r}, inputs[{nm!r}])")
             elif do == "select":
                 nm = _input_name(key, used_names)
                 inputs[nm] = a.get("label") or a.get("value") or ""
-                emit(f"win.locate({key!r}).select(inputs[{nm!r}])")
+                emit(f"{v}.locate({key!r}).select(inputs[{nm!r}])" if is_desk(n)
+                     else f"{v}.locate({key!r}).select_option(label=inputs[{nm!r}])")
             elif do == "press":
-                emit(f"win.locate({key!r}).type_keys({KEYS.get(str(a.get('value') or 'Enter'), '{ENTER}')!r})")
+                k = str(a.get("value") or "Enter")
+                emit(f"{v}.locate({key!r}).type_keys({KEYS.get(k, '{ENTER}')!r})" if is_desk(n)
+                     else f"{v}.locate({key!r}).press({k!r})")
             elif do == "goto":
-                attach(title_of(a["url"]))
-                cur, changed = a["url"], True
-            elif do == "expect" and a.get("text"):
-                if a["text"] in title_of(cur):  # 창 제목에 있는 글자면 제목으로, 아니면 화면 안의 요소 이름으로 확인한다
-                    emit(f"win.expect(title={a['text']!r})")
+                if is_desk(n):
+                    attach(n, title_of(a["url"]))
+                    title_changed = True
                 else:
-                    # 같은 글자가 여러 요소에 있어도 되게 첫 번째 것으로 확인한다. (?s): 여러 줄 글자도 맞게
-                    emit(f"win.expect(visible={{'title_re': {'(?s).*' + re.escape(a['text']) + '.*'!r}, 'found_index': 0}})")
-            if a.get("url_after") and a["url_after"] != cur:
-                attach(title_of(a["url_after"]))
-                cur, changed = a["url_after"], True
+                    emit(f"{v}.goto({a['url']!r})")
+                    emit(f"{v}.expect(url={_url_part(a['url'], cur[n])!r})")
+                cur[n] = a["url"]
+            elif do == "expect":
+                if is_desk(n) and a.get("text"):
+                    if a["text"] in title_of(cur[n]):  # 창 제목에 있는 글자면 제목으로, 아니면 화면 안의 요소 이름으로 확인한다
+                        emit(f"{v}.expect(title={a['text']!r})")
+                    else:
+                        # 같은 글자가 여러 요소에 있어도 되게 첫 번째 것으로 확인한다. (?s): 여러 줄 글자도 맞게
+                        emit(f"{v}.expect(visible={{'title_re': {'(?s).*' + re.escape(a['text']) + '.*'!r}, 'found_index': 0}})")
+                elif not is_desk(n):
+                    args = ([f"url={a['url']!r}"] if a.get("url") else []) + ([f"text={a['text']!r}"] if a.get("text") else [])
+                    if args:
+                        emit(f"{v}.expect({', '.join(args)})")
+            after = a.get("url_after")
+            if after and is_desk(n) and after != cur[n]:
+                attach(n, title_of(after))
+                cur[n], title_changed = after, True
+            elif after and not is_desk(n) and after.split("#")[0] != cur[n].split("#")[0]:
+                emit(f"{v}.expect(url={_url_part(after, cur[n])!r})  # 기대한 화면으로 넘어갔는지")
+                cur[n] = after
     if not b.actions:
         todos.append("녹화된 조작이 없습니다")
-    todos.append("창 제목이 main.py에 들어갑니다. 제목에 사용자 이름, 문서 이름 같은 것이 있으면 WINDOW_TITLE_RE와 title_re에서 지워 주세요")
-    if changed:
-        todos.append("창 제목에 문서 이름, 날짜처럼 매번 달라지는 글자가 있으면 main.py의 title_re를 고쳐 주세요")
+    for n in specs:
+        if n not in used:
+            todos.append(f"대상 '{n}'에서는 기록된 조작이 없어 코드에 넣지 않았습니다")
+    if desks:
+        todos.append("데스크톱 프로그램은 실행하는 PC에 같은 경로로 깔려 있어야 합니다. 다르면 main.py 위쪽의 _PATH 값을 고쳐 주세요")
+    if title_changed:
+        todos.append("창 제목이 main.py의 title_re에 들어갑니다. 사용자 이름, 문서 이름처럼 매번 달라지거나 남기면 안 되는 글자는 지워 주세요")
     emit("", 1)
     emit('return {"status": "done"}', 1)
 
-    head = [f'"""{task_name}: {"화면 시연 녹화로" if mode == "record" else "말로 지시하며 한 단계씩 실행해서"} 만든 데스크톱 프로그램 과제 (a360studio {__version__}).',
+    kinds = [k for k, has in (("사이트", any(n in webs for n in used)), ("데스크톱 프로그램", any(n in desks for n in used))) if has]
+    mods = ", ".join(sorted({"step", "task"} | ({"web"} if any(n in webs for n in used) else set())
+                            | ({"desktop"} if any(n in desks for n in used) else set())))
+    head = [f'"""{task_name}: {"화면 시연 녹화로" if mode == "record" else "말로 지시하며 한 단계씩 실행해서"} 만든 과제 (a360studio {__version__}).',
+            "",
+            f"대상: {', '.join(used) or '(없음)'}  ({' + '.join(kinds) or '없음'})",
             "",
             "검토 포인트",
             "- 입력값은 inputs로 받는다. 녹화 때 넣은 예시 값은 input.sample.json에 있다 (코드에는 넣지 않음).",
-            f"- 로그인 ID와 비밀번호는 저장하지 않는다. A360 Credential Vault -> PyRunner 입력 -> ctx.secret({sys_name!r})로 받는다." if uses_secret else "- 비밀번호 입력이 없었다.",
-            "- 프로그램이 이미 떠 있어야 한다. 스크립트가 직접 실행하게 하려면 START_CMD에 실행 명령을 적는다.",
-            "- 창이 바뀌는 조작 뒤에는 desktop.attach(title_re=...)로 새 창을 다시 잡는다. 창 제목이 매번 달라지면 title_re를 고친다.",
-            "- 실행하는 PC에 로그인된 화면이 있어야 한다 (화면이 잠겨 있으면 클릭이 되지 않는다).",
+            ("- 로그인 ID와 비밀번호는 저장하지 않는다. A360 Credential Vault -> PyRunner 입력 -> ctx.secret(대상 이름)으로 받는다: "
+             + ", ".join(secret_targets)) if secret_targets else "- 비밀번호 입력이 없었다.",
+            "- 사이트는 한 브라우저의 탭 하나씩 쓴다 (new_tab). 화면이 바뀌는 조작 뒤에는 expect(url=...)를 넣었다.",
+            "- 프로그램은 실행 파일 경로로 찾는다. 떠 있으면 그 창에 붙고 없으면 실행한다. 창이 바뀌면 title_re로 다시 잡는다.",
+            "- 데스크톱 조작은 로그인된 화면이 있어야 한다 (화면이 잠겨 있으면 클릭이 되지 않는다).",
+            "- '# TODO(studio)' 표시가 있으면 사람이 확인해야 한다.",
             '"""',
             "from pathlib import Path",
             "",
-            "from a360kit import desktop, step, task",
+            f"from a360kit import {mods}",
             "from a360kit.selectors import FileSelectorProvider",
-            "",
-            f"WINDOW_TITLE_RE = {start_re!r}",
-            f"START_CMD = {(desktop.get('start') or None)!r}",
-            "",
-            "",
-            "@task",
-            "def run(ctx, inputs):",
-            '    selectors = FileSelectorProvider(Path(__file__).with_name("selectors.json"))']
+            ""]
+    for n in used:
+        t = specs[n]
+        head.append(f"{const[n]} = {t['url']!r}" if t["kind"] == "web" else f"{const[n]} = {_path_literal(t['path'])}")
+    head += ["", "", "@task", "def run(ctx, inputs):",
+             '    selectors = FileSelectorProvider(Path(__file__).with_name("selectors.json"))']
     return "\n".join(head + lines) + "\n", inputs, todos
 
 
-def render(b: Builder, *, mode: str, task_name: str, desktop: dict[str, Any] | None = None
+def _path_literal(path: str) -> str:
+    """경로를 r"..." 글자로 (역슬래시를 그대로 읽게). 역슬래시로 끝나거나 따옴표가 있으면 보통 글자로 쓴다."""
+    return 'r"' + path + '"' if '"' not in path and not path.endswith("\\") else repr(path)
+
+
+def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any]] | None = None
            ) -> tuple[str, dict[str, Any], list[str]]:
     """main.py 본문, 입력 예시(inputs), 사람이 확인할 것 목록."""
-    if is_win(b.start_url) or desktop:
-        return render_desktop(b, mode=mode, task_name=task_name, desktop=desktop)
+    if use_multi(targets):
+        return render_multi(b, mode=mode, task_name=task_name, targets=targets or [])
     sys_name = next(iter(b.selectors), "SYSTEM.x.y").split(".")[0] if b.selectors else "SYSTEM"
     lines: list[str] = []
     todos: list[str] = list(dict.fromkeys(b.warnings))
@@ -257,7 +338,7 @@ def render(b: Builder, *, mode: str, task_name: str, desktop: dict[str, Any] | N
 
 def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: str | None = None,
                template: Path | None = None, events: list[dict[str, Any]] | None = None,
-               desktop: dict[str, Any] | None = None) -> dict[str, Any]:
+               targets: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     out_dir = Path(out_dir)
     task_name = task_name or out_dir.name
     tpl = Path(template) if template else TEMPLATE_DIR
@@ -270,7 +351,7 @@ def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: st
                 shutil.copytree(item, out_dir / item.name, ignore=shutil.ignore_patterns("__pycache__"))
             else:
                 shutil.copy2(item, out_dir / item.name)
-    src, inputs, todos = render(b, mode=mode, task_name=task_name, desktop=desktop)
+    src, inputs, todos = render(b, mode=mode, task_name=task_name, targets=targets)
     (out_dir / "main.py").write_text(src, encoding="utf-8")
     (out_dir / "pyrunner_run.py").write_text(PYRUNNER_BRIDGE, encoding="utf-8")
     (out_dir / "selectors.json").write_text(json.dumps(b.selectors, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -284,14 +365,15 @@ def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: st
             pass
     sample = {"task": task_name, "inputs": inputs}
     if any(a.get("secret") for a in b.actions):
-        sample["secrets"] = {sys_name: {"user": "", "password": ""}}  # 값은 비워 둔다. 시험 때만 채우고 저장하지 말 것
+        names = dict.fromkeys(a.get("target") or sys_name for a in b.actions if a.get("secret"))
+        sample["secrets"] = {n: {"user": "", "password": ""} for n in names}  # 값은 비워 둔다. 시험 때만 채우고 저장하지 말 것
     (out_dir / "input.sample.json").write_text(json.dumps(sample, ensure_ascii=False, indent=2), encoding="utf-8")
     if events is not None:
         # 입력값(로그인 ID 포함)은 남기지 않는다. 예시 값은 input.sample.json에만 있다
         safe = [{k: v for k, v in ev.items() if not (k == "value" and ev.get("kind") == "input")} for ev in events]
         rec: dict[str, Any] = {"mode": mode, "events": safe}
-        if desktop:
-            rec["desktop"] = desktop
+        if targets:
+            rec["targets"] = targets
         (out_dir / "recording.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2),
                                                 encoding="utf-8")
     return {"dir": str(out_dir), "actions": len(b.actions), "selectors": len(b.selectors), "inputs": list(inputs),

@@ -141,6 +141,32 @@ class Page:
     def text(self, key: str) -> str:
         return self.locate(key).inner_text()
 
+    def new_tab(self, url: str | None = None) -> "Page":
+        """같은 브라우저에 새 탭을 연다 (로그인 상태를 같이 쓴다). 여러 사이트를 오가는 과제에서 사이트마다 탭 하나."""
+        raw = self.raw.context.new_page()
+        page = Page(self.ctx, raw, self.selectors)
+        n = sum(1 for k in self.ctx._probes if k.startswith("web")) + 1
+
+        def capture(c: TaskContext, step_name: str) -> list[Path]:
+            safe = "".join(ch if ch.isalnum() else "_" for ch in step_name)[:40]
+            out: list[Path] = []
+            try:
+                shot = c.artifact_path(f"fail_{safe}_tab{n}.png")
+                raw.screenshot(path=str(shot), full_page=True)
+                out.append(shot)
+                html = c.artifact_path(f"fail_{safe}_tab{n}.html")
+                html.write_text(raw.content(), encoding="utf-8")
+                out.append(html)
+            except Exception as exc:
+                c.log.warning("tab_capture_failed", error=str(exc))
+            return out
+
+        self.ctx.add_capturer(capture)
+        self.ctx.add_probe(f"web{n}", lambda: {"url": raw.url, "title": page._title()})
+        if url:
+            raw.goto(url)
+        return page
+
     def __getattr__(self, name: str) -> Any:  # goto, wait_for_load_state 등은 원래 Page로 위임
         return getattr(self.raw, name)
 

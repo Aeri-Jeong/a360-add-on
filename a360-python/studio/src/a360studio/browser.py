@@ -38,10 +38,15 @@ class Session:
 
     kind = "web"
 
-    def __init__(self, url: str | None = None, *, headless: bool = False, channel: str | None = None):
+    def __init__(self, url: str | None = None, *, headless: bool = False, channel: str | None = None,
+                 events: list[dict[str, Any]] | None = None, name: str | None = None):
         from playwright.sync_api import sync_playwright
 
-        self.events: list[dict[str, Any]] = []
+        self.events: list[dict[str, Any]] = [] if events is None else events
+        self.tabs: dict[str, Any] = {}  # 대상 이름 -> 탭. 여러 사이트를 한 브라우저의 탭으로 연다 (로그인 상태를 같이 씀)
+        self._names: dict[Any, str] = {}
+        self._opening = False
+        self.front: str | None = name  # 사람이 마지막으로 만진 탭
         self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(**launch_options(headless, channel))
         self.context = self._browser.new_context()
@@ -50,23 +55,55 @@ class Session:
         self.page = self.context.new_page()
         self.context.on("page", self._on_page)
         self.page.on("framenavigated", self._on_nav)
+        if name:
+            self.tabs[name] = self.page
+            self._names[self.page] = name
         if url:
             self.page.goto(url)
+
+    def open_tab(self, name: str, url: str) -> None:
+        """새 탭으로 다른 사이트를 연다. 그 탭에서 한 조작에는 target=name이 붙는다."""
+        self._opening = True
+        try:
+            page = self.context.new_page()
+        finally:
+            self._opening = False
+        self.tabs[name] = page
+        self._names[page] = name
+        page.on("framenavigated", self._on_nav)
+        self.page = page
+        page.goto(url)
+
+    def use(self, name: str) -> None:
+        """이 탭을 앞으로 가져와서 지금부터의 조작 대상으로 삼는다."""
+        self.page = self.tabs[name]
+        try:
+            self.page.bring_to_front()
+        except Exception:
+            pass
 
     # ---- 이벤트 수신 -------------------------------------------------------
     def _on_event(self, source: dict[str, Any], ev: dict[str, Any]) -> None:
         frame = source.get("frame")
         if not ev.get("top") and frame is not None:
             ev["frame_url"] = frame.url
+        name = self._names.get(source.get("page"))
+        if name:
+            ev["target"] = name
+            self.front = name
         ev["seq"] = len(self.events)
         self.events.append(ev)
 
     def _on_nav(self, frame: Any) -> None:
-        if frame == self.page.main_frame and frame.url not in ("about:blank", ""):
-            self.events.append({"kind": "nav", "url": frame.url, "t": int(time.time() * 1000), "seq": len(self.events)})
+        page = frame.page
+        if (page == self.page or page in self._names) and frame == page.main_frame and frame.url not in ("about:blank", ""):
+            ev = {"kind": "nav", "url": frame.url, "t": int(time.time() * 1000), "seq": len(self.events)}
+            if page in self._names:
+                ev["target"] = self._names[page]
+            self.events.append(ev)
 
     def _on_page(self, page: Any) -> None:
-        if page != getattr(self, "page", None):
+        if page != getattr(self, "page", None) and not self._opening:
             self.events.append({"kind": "popup", "url": page.url, "t": int(time.time() * 1000), "seq": len(self.events)})
 
     # ---- 도우미 -----------------------------------------------------------

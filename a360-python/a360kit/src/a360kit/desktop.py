@@ -81,10 +81,18 @@ class Window:
         # 데스크톱은 자동 복구를 하지 않는다. 틀린 버튼을 누르는 것보다 멈추는 편이 안전하다
         raise LookupError(f"셀렉터 '{entry.key}'의 uia 후보 {len(cands)}개가 모두 화면에서 찾히지 않습니다.")
 
+    def front(self) -> None:
+        """이 창을 맨 앞으로 가져온다. 여러 프로그램을 오가는 과제에서 클릭이 다른 창에 떨어지지 않게 한다."""
+        try:
+            self.spec.wrapper_object().set_focus()
+        except Exception:
+            pass
+
     def click(self, key: str | dict[str, Any], critical: bool = False, **kw: Any) -> None:
         el = self.locate(key)
         if critical:
             self.ctx.log.info("critical_click", target=str(key))
+        self.front()
         el.click_input(**kw)
 
     def type(self, key: str | dict[str, Any], text: str, clear: bool = True) -> None:
@@ -95,6 +103,7 @@ class Window:
                 raise AttributeError
             el.set_edit_text(text)
         except Exception:
+            self.front()
             el.set_focus()
             if clear:
                 el.type_keys("^a{DELETE}")
@@ -155,8 +164,13 @@ class Window:
 
 def attach(ctx: TaskContext, *, title: str | None = None, title_re: str | None = None,
            process: int | None = None, path: str | None = None, start: str | None = None,
-           selectors: SelectorProvider | None = None, backend: str = "uia", timeout_s: float = 20.0) -> Window:
-    """이미 떠 있는 창에 붙는다. start를 주면 그 명령으로 프로그램을 먼저 실행한다."""
+           selectors: SelectorProvider | None = None, backend: str = "uia", timeout_s: float = 20.0,
+           launch: bool = True) -> Window:
+    """이미 떠 있는 창에 붙는다. start를 주면 그 명령으로 프로그램을 먼저 실행한다.
+
+    path(실행 파일 경로)를 주면 그 프로그램이 떠 있으면 붙고, 없으면 실행한다 (launch=False면 실행하지 않음).
+    title, title_re를 같이 주면 그 프로그램의 창 가운데 제목이 맞는 창을 잡는다.
+    """
     from pywinauto import Application, Desktop  # 선택 의존성 (Windows 전용)
 
     crit = {k: v for k, v in (("title", title), ("title_re", title_re)) if v}
@@ -166,10 +180,26 @@ def attach(ctx: TaskContext, *, title: str | None = None, title_re: str | None =
         app = Application(backend=backend).start(start, timeout=timeout_s)
         # 제목을 줬으면 화면 전체에서 찾는다 (실행 파일이 다른 프로세스로 창을 띄우는 프로그램이 있다)
         spec = Desktop(backend=backend).window(**crit) if crit else app.top_window()
-    elif process is not None or path:
-        app = Application(backend=backend).connect(timeout=timeout_s, **({"process": process} if process is not None
-                                                                        else {"path": path}))
+    elif process is not None:
+        app = Application(backend=backend).connect(timeout=timeout_s, process=process)
         spec = app.window(**crit) if crit else app.top_window()
+    elif path:
+        try:
+            app = Application(backend=backend).connect(path=path, timeout=min(3.0, timeout_s) if launch else timeout_s)
+        except Exception:
+            if not launch:
+                raise
+            ctx.log.info("desktop_launch", path=str(path))
+            app = Application(backend=backend).start(f'"{path}"' if " " in str(path) and not str(path).startswith('"')
+                                                     else str(path), timeout=timeout_s)
+        spec = app.window(**crit) if crit else app.top_window()
+        if not spec.exists(timeout=min(8.0, timeout_s)):
+            # 실행 파일이 다른 프로세스로 창을 띄우는 프로그램: 제목이 있으면 화면 전체에서, 없으면 다시 붙어 본다
+            if crit:
+                spec = Desktop(backend=backend).window(**crit)
+            else:
+                app = Application(backend=backend).connect(path=path, timeout=timeout_s)
+                spec = app.top_window()
     else:
         spec = Desktop(backend=backend).window(**crit)
     if crit and not spec.exists(timeout=min(3.0, timeout_s)):
