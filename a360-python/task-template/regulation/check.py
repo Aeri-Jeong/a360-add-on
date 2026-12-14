@@ -45,8 +45,31 @@ def _dotted(node: ast.AST) -> str:
 
 
 def _host_allowed(host: str, allowed: list[str]) -> bool:
+    """허용 주소 표기: aeri.net (그 도메인과 하위 도메인 전부), *.aeri.net (하위 도메인 전부와 aeri.net),
+    erp-*.aeri.net 처럼 * 를 섞은 표기, 10.20.*.* 같은 IP 표기."""
+    import fnmatch
+
     host = host.lower().split(":")[0]
-    return any(host == a or host.endswith("." + a) for a in allowed)
+    for a in allowed:
+        a = str(a).strip().lower()
+        if not a:
+            continue
+        if "*" in a or "?" in a:
+            if fnmatch.fnmatchcase(host, a) or (a.startswith("*.") and host == a[2:]):
+                return True
+        elif host == a or host.endswith("." + a):
+            return True
+    return False
+
+
+def _extra_hosts(policy_path: Path) -> list[str]:
+    """policy.yaml 옆의 allowed_hosts.txt (한 줄에 하나, # 뒤는 설명). 도메인 목록만 따로 관리할 때 쓴다."""
+    p = Path(policy_path).with_name("allowed_hosts.txt")
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    return [ln.split("#")[0].strip() for ln in lines if ln.split("#")[0].strip()]
 
 
 def check_python(path: Path, rel: str, pol: dict, out: list[Finding]) -> ast.Module | None:
@@ -177,6 +200,9 @@ def check_lock(root: Path, pol: dict, out: list[Finding]) -> None:
 
 def run(root: Path, policy: Path) -> list[Finding]:
     pol = yaml.safe_load(policy.read_text(encoding="utf-8")) or {}
+    extra = _extra_hosts(policy)
+    if extra and isinstance(pol.get("allowed_hosts"), dict):
+        pol["allowed_hosts"]["hosts"] = list(pol["allowed_hosts"].get("hosts") or []) + extra
     out: list[Finding] = []
     trees: dict[str, ast.Module] = {}
     for p in sorted(root.rglob("*.py")):

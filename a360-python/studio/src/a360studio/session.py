@@ -195,6 +195,10 @@ class MultiSession:
     def has_text(self, text: str) -> bool:
         return self.desk.has_text(self.active, text)
 
+    def read(self, el: dict[str, Any]) -> str:
+        """프로그램 화면에서 이 요소의 값을 읽는다 (비밀번호 칸은 읽지 않는다)."""
+        return self.desk.read(self.active, el)
+
     def act(self, el: dict[str, Any], do: str, value: str | None = None, key: str | None = None) -> None:
         self.desk.act(self.active, el, do, value, key)
 

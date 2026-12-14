@@ -46,6 +46,7 @@ class Session:
         self.tabs: dict[str, Any] = {}  # 대상 이름 -> 탭. 여러 사이트를 한 브라우저의 탭으로 연다 (로그인 상태를 같이 씀)
         self._names: dict[Any, str] = {}
         self._opening = False
+        self._pops: dict[Any, int] = {}  # 링크나 버튼으로 열린 새 창 -> 번호 (그 창을 연 대상의 조작으로 기록한다)
         self.front: str | None = name  # 사람이 마지막으로 만진 탭
         self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(**launch_options(headless, channel))
@@ -56,6 +57,7 @@ class Session:
         self.context.on("page", self._on_page)
         self.context.on("dialog", self._on_dialog)
         self.page.on("framenavigated", self._on_nav)
+        self._watch_download(self.page)
         if name:
             self.tabs[name] = self.page
             self._names[self.page] = name
@@ -72,6 +74,7 @@ class Session:
         self.tabs[name] = page
         self._names[page] = name
         page.on("framenavigated", self._on_nav)
+        self._watch_download(page)
         self.page = page
         page.goto(url)
 
@@ -92,6 +95,8 @@ class Session:
         if name:
             ev["target"] = name
             self.front = name
+            if source.get("page") in self._pops:
+                ev["popup"] = self._pops[source.get("page")]
         elif self._names:
             return  # 링크로 열린 새 창(팝업) 안의 조작: 아직 코드로 만들지 못하니 섞이지 않게 버린다 (경고는 따로 남는다)
         ev["seq"] = len(self.events)
@@ -99,6 +104,8 @@ class Session:
 
     def _on_nav(self, frame: Any) -> None:
         page = frame.page
+        if page in self._pops:
+            return  # 새 창 안의 화면 이동은 본 화면의 이동으로 치지 않는다
         if (page == self.page or page in self._names) and frame == page.main_frame and frame.url not in ("about:blank", ""):
             ev = {"kind": "nav", "url": frame.url, "t": int(time.time() * 1000), "seq": len(self.events)}
             if page in self._names:
@@ -126,7 +133,28 @@ class Session:
 
     def _on_page(self, page: Any) -> None:
         if page != getattr(self, "page", None) and not self._opening:
-            self.events.append({"kind": "popup", "url": page.url, "t": int(time.time() * 1000), "seq": len(self.events)})
+            ev = {"kind": "popup", "url": page.url, "t": int(time.time() * 1000), "seq": len(self.events)}
+            try:
+                name = self._names.get(page.opener())
+            except Exception:
+                name = None
+            if name:  # 어느 대상에서 열린 창인지 안다: 그 대상의 새 창으로 기록한다
+                self._pops[page] = len(self._pops) + 1
+                self._names[page] = name
+                ev.update(target=name, popup=self._pops[page])
+                self._watch_download(page)
+            self.events.append(ev)
+
+    def _watch_download(self, page: Any) -> None:
+        def on_download(d: Any) -> None:
+            ev = {"kind": "download", "name": d.suggested_filename, "t": int(time.time() * 1000), "seq": len(self.events)}
+            if page in self._names:
+                ev["target"] = self._names[page]
+            if page in self._pops:
+                ev["popup"] = self._pops[page]
+            self.events.append(ev)
+
+        page.on("download", on_download)
 
     # ---- 도우미 -----------------------------------------------------------
     def alive(self, name: str) -> bool:

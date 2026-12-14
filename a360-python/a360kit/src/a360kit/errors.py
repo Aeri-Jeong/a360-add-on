@@ -21,3 +21,20 @@ class BusinessError(A360KitError):
     def __init__(self, message: str, code: str = "BUSINESS"):
         super().__init__(message)
         self.code = code
+
+
+class DryRunStop(BusinessError):
+    """시험 실행에서 되돌릴 수 없는 버튼(제출, 결재 등)을 누르기 직전에 멈춘 것. 오류가 아니라 '여기까지 확인함'이라는 뜻.
+
+    환경 변수 A360KIT_STOP_BEFORE_CRITICAL=1 일 때만 난다 (스튜디오의 시험 실행). 실제 운영 실행에서는 나지 않는다.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message, code="DRY_RUN_STOP")
+
+
+def stop_before_critical(what: str) -> None:
+    import os
+
+    if os.environ.get("A360KIT_STOP_BEFORE_CRITICAL", "").lower() in ("1", "true", "yes", "on"):
+        raise DryRunStop(f"시험 실행이라 되돌릴 수 없는 버튼({what})을 누르기 직전에 멈췄습니다. 여기까지는 정상입니다.")

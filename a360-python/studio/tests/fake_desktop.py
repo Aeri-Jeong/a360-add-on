@@ -91,6 +91,10 @@ class FakeDesktop:
     def screenshot(self, name: str) -> bytes | None:
         return None
 
+    def read(self, name: str, el: dict[str, Any]) -> str:
+        c = self._controls[name][el["idx"]]
+        return self.apps[name].values.get(c["auto_id"] or c["name"], "") if c["ct"] in ("Edit", "ComboBox") else c["name"]
+
     def act(self, name: str, el: dict[str, Any], do: str, value: str | None = None) -> None:
         self.apps[name].do(self._controls[name][el["idx"]], do, value)
 

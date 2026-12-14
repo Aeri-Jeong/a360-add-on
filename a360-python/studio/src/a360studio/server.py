@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -88,6 +89,13 @@ def make_server(engine: Engine, host: str = "127.0.0.1", port: int = 0) -> tuple
             elif path == "/api/shot":
                 png = engine.shot()
                 self._send(200, png, "image/png") if png else self._send(404, b"", "image/png")
+            elif path == "/api/fail_shot":
+                png = engine.fail_shot()
+                self._send(200, png, "image/png") if png else self._send(404, b"", "image/png")
+            elif path == "/api/hosts":
+                from . import author
+
+                self._json({"hosts": author.read_hosts(), "path": str(author.hosts_path())})
             elif path == "/api/config":
                 cfg, where = brains.load_config()
                 self._json({"config": {k: v for k, v in cfg.items() if k in CONFIG_KEYS}, "path": str(where or ""),
@@ -111,6 +119,17 @@ def make_server(engine: Engine, host: str = "127.0.0.1", port: int = 0) -> tuple
                     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
                     engine.brain = None
                     self._json({"ok": True, "path": str(p)})
+                elif path == "/api/hosts":
+                    from . import author
+
+                    hosts = [str(h).strip() for h in (body.get("hosts") or []) if str(h).strip()]
+                    bad = [h for h in hosts if not re.fullmatch(r"[A-Za-z0-9*?._-]+", h)]
+                    if bad:
+                        raise ValueError(f"주소 표기가 맞지 않습니다: {', '.join(bad)} (예: *.aeri.net, erp.aeri.net, 10.20.*.*)")
+                    p = author.hosts_path()
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("\n".join(hosts) + ("\n" if hosts else ""), encoding="utf-8")
+                    self._json({"ok": True, "path": str(p), "hosts": hosts})
                 elif path == "/api/open_folder":
                     st = engine.snapshot()
                     folder = (st.get("project") or {}).get("out")

@@ -229,10 +229,16 @@ class DesktopHub:
     def has_text(self, app: str, text: str) -> bool:
         return self.b.has_text(app, text)
 
+    def read(self, app: str, el: dict[str, Any]) -> str:
+        if el.get("type") == "password":
+            return ""
+        return str(self.b.read(app, el) or "")
+
     def act(self, app: str, el: dict[str, Any], do: str, value: str | None = None, key: str | None = None) -> None:
         """스튜디오가 직접 하는 조작 (말로 지시하기). 화면에서 실제로 하고, 같은 내용을 이벤트로 남긴다."""
         self.drain()
-        self.b.act(app, el, do, value if do != "press" else (key or "Enter"))
+        if do != "read":  # 읽기는 화면을 건드리지 않는다
+            self.b.act(app, el, do, value if do != "press" else (key or "Enter"))
         facts = {k: v for k, v in el.items() if k != "idx"}
         if do == "click":
             ev: dict[str, Any] = {"kind": "click", "el": facts}
@@ -243,6 +249,8 @@ class DesktopHub:
             ev = {"kind": "select", "el": facts, "value": value, "label": value}
         elif do == "press":
             ev = {"kind": "press", "el": facts, "key": key or "Enter"}
+        elif do == "read":
+            ev = {"kind": "read", "el": facts}
         else:
             raise ValueError(f"데스크톱에서 할 수 없는 조작: {do}")
         ev["app"] = app
@@ -614,6 +622,14 @@ class UiaBackend:
         img.save(buf, format="PNG")
         return buf.getvalue()
 
+    def read(self, name: str, el: dict[str, Any]) -> str:
+        """요소의 값(입력칸)이나 이름(글자)을 읽는다. 비밀번호 칸은 읽지 않는다."""
+        w = self._apps[name].wrappers[el["idx"]]
+        info = w.element_info
+        if info.control_type in EDITABLE:
+            return "" if self._is_password(info) else (self._value(info) or "")
+        return self._value(info) or info.name or ""
+
     def act(self, name: str, el: dict[str, Any], do: str, value: str | None = None) -> None:
         app = self._apps[name]
         w = app.wrappers[el["idx"]]
@@ -788,6 +804,10 @@ class UiaBackend:
             return  # 등록하지 않은 프로그램(스튜디오 창 포함)의 클릭
         self._read_focus(st)  # 클릭 전에 치던 글자를 먼저 남긴다
         self._check_window()  # 창이 바뀐 것을 클릭보다 먼저 알린다
+        if self._key(0x12):  # Alt를 누른 채 클릭: '이 값을 읽기'로 기록한다 (프로그램에는 클릭이 그대로 전달된다)
+            st["combo"] = None
+            self._put(app, {"kind": "read", "el": self._facts_of(info, app), "window": app.screen or self._text_of(app.hwnd)})
+            return
         chain = [info]
         for _ in range(4):  # 버튼 안의 글자, 그림을 눌러도 버튼으로 본다
             parent = chain[-1].parent

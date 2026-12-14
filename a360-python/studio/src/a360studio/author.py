@@ -40,6 +40,12 @@ API_GUIDE = """a360kit 과제 코드 규칙 (반드시 지킨다)
   page.expect(url="/경로", title="...", text="화면 글자", visible=키, value=(키, 값))  # 기대한 화면인지 확인. 화면이 바뀌는 조작 뒤에 넣는다
   click, fill, text, locate, expect는 요소나 화면이 나타날 때까지 기본 15초 기다린다. 조회가 오래 걸리는 화면은 timeout_ms=60000 처럼 늘린다. time.sleep은 쓰지 않는다.
   사이트가 띄우는 알림/확인 창(alert, confirm)은 자동으로 '확인'을 누른다. 따로 처리하는 코드를 쓰지 않는다.
+  page.table(키) -> 그 요소가 든 표 전체 (줄마다 칸 글자의 목록). 표의 줄마다 반복하거나 합계를 낼 때 쓴다.
+  page.download(키, inputs.get("save_dir")) -> 내려받은 파일 경로, page.upload(파일 선택 칸 키, 파일 경로)
+  새창 = page.click_popup(키)  # 누르면 새 창이 열릴 때. 새창.click(키) 처럼 page와 같이 쓴다
+  요소가 iframe 안에 있어도 키만 쓰면 된다 (셀렉터에 iframe 정보가 들어 있다).
+- 화면에서 읽은 값은 values["이름"]에 담고 return {"status": "done", **values} 로 돌려준다 (지금 코드에 values가 있으면 그대로 쓴다).
+- 엑셀이나 CSV의 줄마다 반복: from a360kit import data 후 for n, row in enumerate(data.read_rows(inputs["excel_path"]), 1): ... row["열 제목"]. 반복 안의 step 이름에는 f"... (줄 {n})"처럼 줄 번호를 넣는다.
   page.wait_for_load_state(), page.goto(주소) 등 Playwright Page 기능도 그대로 쓸 수 있다
 - 입력값은 inputs["이름"] 또는 inputs.get("이름", 기본값). 로그인 ID와 비밀번호는 ctx.secret("시스템").user / .password. 값을 코드에 적지 않는다.
 - 업무상 정상적인 중단(데이터 없음 등)은 raise BusinessError("이유", code="NO_DATA").
@@ -61,6 +67,7 @@ API_GUIDE_DESKTOP = """a360kit 데스크톱 프로그램 과제 코드 규칙 (�
   win.text(키) -> 글자
   win.locate(키) -> pywinauto 요소 (select("항목 글자"), type_keys("{ENTER}"), get_toggle_state(), item_count(), texts() 등)
   win.keys("^s")  # 창에 단축키 보내기
+  win.exists(키) -> True/False  # 요소가 있는지 (없어도 오류 없음)
   win.expect(title="창 제목 일부", visible=키, value=(키, 값))  # 기대한 화면인지 확인. 창이나 화면이 바뀌는 조작 뒤에 넣는다
 - 입력값은 inputs["이름"] 또는 inputs.get("이름", 기본값). 로그인 ID와 비밀번호는 ctx.secret("시스템").user / .password. 값을 코드에 적지 않는다.
 - 업무상 정상적인 중단(데이터 없음 등)은 raise BusinessError("이유", code="NO_DATA").
@@ -116,11 +123,18 @@ def _element_line(key: str, sel: dict[str, Any]) -> str:
 def _action_line(i: int, a: dict[str, Any], input_names: dict[str, str]) -> str:
     """녹화된 조작 한 줄. 넣은 값은 보내지 않고 어느 입력으로 받는지만 적는다."""
     do, key = a["do"], a.get("key", "")
+    s = a.get("src") or {}
+    given = {"var": f"values[{s.get('name')!r}] (앞에서 읽은 값)", "row": f"row[{s.get('name')!r}] (엑셀 열)",
+             "fixed": "고정값 (지금 코드에 적힌 그대로 둔다)"}.get(s.get("type"))
     if do == "fill":
-        src = f"ctx.secret().{a['secret']}" if a.get("secret") else f"inputs[{input_names.get(key, '?')!r}]"
+        src = given or (f"ctx.secret().{a['secret']}" if a.get("secret") else f"inputs[{input_names.get(key, '?')!r}]")
         line = f"{i}. 입력 {key} <- {src}"
     elif do == "select":
-        line = f"{i}. 선택 {key} <- inputs[{input_names.get(key, '?')!r}] (보이는 항목 글자)"
+        line = f"{i}. 선택 {key} <- {given or 'inputs[' + repr(input_names.get(key, '?')) + ']'} (보이는 항목 글자)"
+    elif do == "read":
+        line = f"{i}. 값 읽기 {key} -> values[{a.get('var')!r}]" + (" (표 전체)" if a.get("what") == "table" else "")
+    elif do == "upload":
+        line = f"{i}. 파일 넣기 {key} <- {given or '입력으로 받는 파일 경로'}"
     elif do == "click":
         line = f"{i}. 클릭 {key}" + (" (되돌릴 수 없는 버튼)" if a.get("critical") else "")
     elif do == "press":
@@ -138,6 +152,12 @@ def _action_line(i: int, a: dict[str, Any], input_names: dict[str, str]) -> str:
     if a.get("url_after"):
         nxt = a["url_after"]
         line += f" -> 다음 창 '{title_of(nxt)}'" if is_win(nxt) else f" -> 다음 화면 {_no_query(re.sub(r'^https?://[^/]+', '', nxt))}"
+    if a.get("opens_popup"):
+        line += " (누르면 새 창이 열림)"
+    if a.get("popup"):
+        line += " (새 창 안에서)"
+    if a.get("download") is not None:
+        line += " (파일을 내려받음)"
     if a.get("dialog"):
         line += f" (알림/확인 창이 뜸: {a['dialog']!r}, 자동으로 '확인')"
     if a.get("step"):
@@ -255,6 +275,31 @@ def validate(code: str, selector_keys: set[str], task_dir: Path, system: str | l
     return list(dict.fromkeys(errors)), warns
 
 
+def hosts_path() -> Path:
+    """이 PC에서 관리하는 허용 주소 목록 (한 줄에 하나. *.aeri.net 처럼 * 를 쓸 수 있다)."""
+    from .server import user_config_path
+
+    return user_config_path().with_name("allowed_hosts.txt")
+
+
+def read_hosts() -> list[str]:
+    try:
+        lines = hosts_path().read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    return [ln.split("#")[0].strip() for ln in lines if ln.split("#")[0].strip()]
+
+
+def sync_hosts(task_dir: Path) -> None:
+    """앱에서 관리하는 허용 주소 목록을 과제 폴더의 규정 검사 폴더에 넣는다 (검사가 같이 읽는다)."""
+    reg = Path(task_dir) / "regulation"
+    hosts = read_hosts()
+    if reg.is_dir() and hosts:
+        (reg / "allowed_hosts.txt").write_text(
+            "# 허용 주소 목록 (A360 스튜디오의 '허용 주소' 설정에서 관리). 한 줄에 하나, * 사용 가능\n" + "\n".join(hosts) + "\n",
+            encoding="utf-8")
+
+
 def _regulation(code: str, task_dir: Path) -> list[str]:
     check = task_dir / "regulation" / "check.py"
     if not check.exists():
@@ -263,6 +308,7 @@ def _regulation(code: str, task_dir: Path) -> list[str]:
         t = Path(tmp) / "task"
         shutil.copytree(task_dir, t, ignore=shutil.ignore_patterns(".studio", ".runs", "__pycache__", "artifacts"))
         (t / "main.py").write_text(code, encoding="utf-8")
+        sync_hosts(t)
         rep = Path(tmp) / "rep.json"
         r = subprocess.run([sys.executable, str(t / "regulation" / "check.py"), "--policy", str(t / "regulation" / "policy.yaml"),
                             "--root", str(t), "--json", str(rep)], capture_output=True, text=True, timeout=60)

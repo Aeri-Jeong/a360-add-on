@@ -12,6 +12,7 @@
   <div class="proj" id="projName"></div>
   <div class="top-right">
     <span class="badge" id="llmBadge" title="LLM 연결">LLM 확인 전</span>
+    <button class="ghost" id="btnHosts">허용 주소</button>
     <button class="ghost" id="btnSettings">LLM 설정</button>
     <button class="ghost" id="btnNew" hidden>새 과제</button>
   </div>
@@ -45,6 +46,11 @@
       </div>
     </form>
     <aside class="card soft">
+      <h3>만들어 둔 과제 열기</h3>
+      <form id="openForm" autocomplete="off">
+        <label>과제 폴더 <small>값, 반복, 단계를 고치거나 이어서 만들 수 있습니다</small><input name="dir" placeholder="C:\a360studio\과제이름" required></label>
+        <button class="primary sm">열기</button>
+      </form>
       <h3>이렇게 만들어집니다</h3>
       <ol class="how">
         <li>사이트는 업무용 브라우저의 탭으로 하나씩 열리고, 프로그램은 실행 파일 경로로 찾아 연결합니다. 여러 개를 오가며 써도 됩니다.</li>
@@ -70,6 +76,7 @@
       <div class="rec"><span class="dot"></span>녹화 중</div>
       <p>열린 브라우저와 프로그램에서 업무를 평소처럼 한 번 해 보이세요. 여러 사이트와 프로그램을 오가도 됩니다. 클릭, 글자 입력, 선택 상자, Enter가 왼쪽 목록에 바로 쌓입니다.</p>
       <p class="muted">비밀번호 칸의 값은 기록하지 않습니다.</p>
+      <p class="muted"><b>값 읽기:</b> 화면의 글자(금액, 문서 번호 등)를 읽어 두려면 <b>Alt를 누른 채</b> 그 글자를 클릭하세요. 표 전체는 Alt+Shift+클릭. 읽은 값을 어디에 넣을지는 코드 만들기 뒤 '값 정하기'에서 고릅니다.</p>
       <button class="primary big" id="btnRecDone">녹화 끝내고 코드 만들기</button>
     </div>
 
@@ -133,6 +140,8 @@
     <div class="screen"><img id="shot" alt=""><div class="screen-meta"><b id="scrTitle"></b><span id="scrUrl"></span></div></div>
     <div class="col-head"><h2>화면 요소</h2><button class="ghost sm" id="btnEls">불러오기</button></div>
     <input id="elFilter" class="filter" placeholder="찾기 (예: 로그인, 조회)">
+    <input id="readName" class="filter" placeholder="'읽기'로 읽을 값의 이름 (예: 금액)">
+    <p class="muted small">입력칸에 읽은 값을 넣으려면 넣을 글자에 {{var:이름}} 이라고 적습니다.</p>
     <ul id="elList" class="el-list"></ul>
   </section>
 </main>
@@ -154,6 +163,30 @@
       <pre class="code" id="propView"></pre>
       <div class="row"><button class="primary" id="btnApply">적용하고 시험 실행</button><button class="ghost" id="btnApplyOnly">적용만</button><button class="ghost" id="btnDiscard">버리기</button></div>
     </div>
+
+    <div class="card" id="cardRebuild" hidden>
+      <b>바꾼 내용이 아직 코드에 들어가지 않았습니다.</b>
+      <p class="muted">'코드 다시 만들기'를 누르면 main.py를 새로 만듭니다. LLM이 쓴 코드나 직접 고친 코드는 .studio/history 폴더에 남습니다.</p>
+      <button class="primary" id="btnRebuild">코드 다시 만들기</button>
+    </div>
+
+    <details class="card" id="cardValues">
+      <summary><b>값 정하기</b> <small>넣는 값이 어디서 오는지, 화면에서 읽은 값의 이름, 되돌릴 수 없는 버튼</small></summary>
+      <div id="valueRows"></div>
+    </details>
+
+    <details class="card" id="cardPlanEdit">
+      <summary><b>반복과 조건</b> <small>엑셀 줄마다 반복, 요소가 보일 때만 실행</small></summary>
+      <div class="plan-edit">
+        <label>엑셀 또는 CSV 파일 <small>첫 줄이 제목인 파일. 시험 실행에도 이 파일을 씁니다</small><input id="loopPath" placeholder="C:\자료\거래처.xlsx"></label>
+        <button class="ghost sm" id="btnHeaders">제목 줄 읽기</button> <span class="muted small" id="loopCols"></span>
+        <div class="row2"><label>반복 시작 단계<select id="loopFrom"></select></label><label>반복 끝 단계<select id="loopTo"></select></label></div>
+        <div class="row"><button class="primary sm" id="btnLoopSet">반복 적용</button><button class="ghost sm" id="btnLoopOff">반복 없애기</button></div>
+        <p class="muted small">반복을 적용한 뒤 위 '값 정하기'에서 칸마다 '엑셀 열'을 고르면 그 열의 값이 줄마다 들어갑니다.</p>
+        <h4>단계 조건</h4>
+        <div id="condRows"></div>
+      </div>
+    </details>
 
     <div id="filesBox">
       <div class="tabs" id="fileTabs"></div>
@@ -178,9 +211,17 @@
     <div class="card">
       <h3>시험 실행</h3>
       <p class="muted" id="testHint">새 브라우저로 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다.</p>
+      <div id="testInputs"></div>
       <div id="testSecrets"></div>
+      <label class="check-line"><input type="checkbox" id="testReal"> 제출, 결재처럼 되돌릴 수 없는 버튼도 실제로 누르기 <small>끄면 그 버튼 직전에 멈춥니다</small></label>
       <button class="primary" id="btnTest">시험 실행</button>
       <ul class="test-list" id="testList"></ul>
+      <div id="failBox" hidden>
+        <b id="failCause"></b>
+        <p class="muted" id="failHint"></p>
+        <img id="failShot" alt="실패한 순간의 화면">
+      </div>
+      <pre class="code small" id="testResult" hidden></pre>
       <button class="primary" id="btnRepair" hidden>LLM으로 실패한 단계 고치기</button>
     </div>
     <div class="card soft">
@@ -188,7 +229,8 @@
       <p>PyRunner의 <b>Python 파일 실행</b> 액션에서 .py 파일 경로를 이 폴더의 <code>pyrunner_run.py</code>로 지정합니다.
         입력 사전의 키는 input.sample.json의 inputs와 같게, 자격 증명 이름은 <code id="sysName"></code>로 넣습니다.</p>
     </div>
-    <button class="ghost" id="btnBackWork">단계 화면으로 돌아가기</button>
+    <button class="ghost" id="btnBackWork">단계 화면으로 돌아가기 (단계 빼기, 순서 바꾸기)</button>
+    <button class="ghost" id="btnResume">대상을 열고 단계 이어서 만들기</button>
   </section>
 </main>
 
@@ -230,6 +272,18 @@
       <button value="close" class="ghost">닫기</button>
     </div>
     <p class="muted small" id="cfgPath"></p>
+  </form>
+</dialog>
+
+<!-- 허용 주소 -->
+<dialog id="dlgHosts">
+  <form method="dialog" class="settings">
+    <h2>허용 주소</h2>
+    <p class="muted">과제 코드에 들어갈 수 있는 사이트 주소입니다. 한 줄에 하나씩 적습니다. 목록에 없는 주소가 코드에 있으면 규정 검사에서 막힙니다.</p>
+    <p class="muted small">표기: <code>*.aeri.net</code> (aeri.net과 그 아래 주소 전부) · <code>erp.aeri.net</code> (그 주소와 그 아래) · <code>erp-*.aeri.net</code> · <code>10.20.*.*</code></p>
+    <textarea id="hostsText" rows="10" placeholder="*.aeri.net"></textarea>
+    <div class="row"><button type="button" class="primary" id="btnHostsSave">저장</button><button value="close" class="ghost">닫기</button></div>
+    <p class="muted small" id="hostsPath"></p>
   </form>
 </dialog>
 

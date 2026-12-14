@@ -159,3 +159,33 @@ legend { font-weight: 700; padding: 0 6px; }
 .add-target { display: grid; gap: 6px; padding: 10px; }
 .add-target .trow { grid-template-columns: 96px minmax(0, 1fr); margin: 0; }
 .add-target input { margin: 0; }
+
+/* 값 정하기, 반복과 조건, 단계 고치기, 실패 화면 */
+details.card > summary { cursor: pointer; list-style: none; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::before { content: "▸ "; color: var(--muted, #667); }
+details.card[open] > summary::before { content: "▾ "; }
+details.card > summary small { color: var(--muted, #667); font-weight: normal; margin-left: 6px; }
+.vgroup { margin: 12px 0 4px; font-weight: 600; font-size: 13px; color: var(--muted, #556); border-top: 1px solid #e6e8ee; padding-top: 8px; }
+.vrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 8px; align-items: center; padding: 4px 0; }
+.vrow .vt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.vrow .vc { display: flex; gap: 6px; min-width: 0; align-items: center; }
+.vrow .vc select, .vrow .vc input:not([type=checkbox]) { min-width: 0; flex: 1 1 0; padding: 5px 7px; font-size: 13px; }
+.check-line { display: flex; align-items: center; gap: 6px; font-size: 13px; flex-direction: row; }
+.check-line input { width: auto; flex: none; }
+.check-line small { color: var(--muted, #667); }
+.plan-edit .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.plan-edit h4 { margin: 14px 0 4px; font-size: 13px; }
+.step-list .sname { display: flex; align-items: center; gap: 6px; }
+.step-list .sn { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.step-list .sops { display: flex; gap: 2px; flex: none; opacity: .55; }
+.step-list li:hover .sops { opacity: 1; }
+button.xs { padding: 1px 6px; font-size: 11px; line-height: 1.5; }
+input.rename { flex: 1 1 auto; min-width: 0; padding: 3px 6px; font-size: 13px; }
+#failBox { margin-top: 10px; padding: 10px; border: 1px solid #f0c8c8; background: #fff6f6; border-radius: 8px; }
+#failBox img { max-width: 100%; margin-top: 8px; border: 1px solid #ddd; border-radius: 6px; }
+pre.code.small { font-size: 12px; max-height: 180px; }
+#openForm { margin-bottom: 14px; }
+.result .col > * { flex-shrink: 0; }
+.result .col .code { flex: none; max-height: 70vh; }
+pre.code.small { min-height: 0; }

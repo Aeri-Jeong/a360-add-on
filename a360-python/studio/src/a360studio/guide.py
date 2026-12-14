@@ -35,7 +35,9 @@ SYSTEM = """너는 웹 업무 자동화 스크립트를 사람과 함께 한 단
   {"do": "press", "el": 번호, "key": "Enter"}
   {"do": "goto", "url": "주소"}
   {"do": "expect", "text": "이 단계가 끝난 뒤 화면에 보여야 할 글자"}
+  {"do": "read", "el": 번호, "name": "읽은 값에 붙일 이름"}   화면의 글자를 읽어 둔다 (금액, 문서 번호 등. 표 전체는 "what": "table")
 규칙:
+- 앞에서 읽어 둔 값을 넣을 때는 value에 "{{var:이름}}"이라고 쓴다. 읽은 값 자체는 너에게 보이지 않는다.
 - 비밀번호, 주민번호 같은 비밀 값은 절대 지어내지 말고 value에 "{{secret}}"라고 쓴다.
 - 사람이 정해 줘야 하는 값(날짜, 거래처 등)이 지시에 없으면 value에 "{{ask:무엇을 물을지}}"라고 쓴다.
 - 지시가 모호하거나 화면에 맞는 요소가 없으면 actions를 비우고 say에 무엇이 필요한지 쓴다.
@@ -107,7 +109,9 @@ class ScriptedConsole:
 # ---- 화면 요약 -----------------------------------------------------------------
 def describe(el: dict[str, Any]) -> str:
     kind = ROLE_KO.get(el.get("role", ""), el.get("tag", ""))
-    name = el.get("label") or el.get("text") or el.get("placeholder") or el.get("name") or el.get("id") or ""
+    # 글자만 있는 요소(표의 칸 등)는 그 글자가 이름이다. 입력칸은 라벨(옆 칸의 글자)이 이름이다
+    first = ("text", "label") if el.get("tag") in ("td", "th", "span", "div", "a", "button", "li", "p") else ("label", "text")
+    name = el.get(first[0]) or el.get(first[1]) or el.get("placeholder") or el.get("name") or el.get("id") or ""
     extra = []
     if el.get("placeholder") and el.get("placeholder") != name:
         extra.append(f"안내글 '{el['placeholder']}'")
@@ -142,14 +146,15 @@ def parse_answer(text: str) -> dict[str, Any]:
     if not isinstance(acts, list):
         raise ValueError("actions가 목록이 아닙니다")
     for a in acts:
-        if a.get("do") not in ("click", "fill", "select", "press", "goto", "expect"):
+        if a.get("do") not in ("click", "fill", "select", "press", "goto", "expect", "read"):
             raise ValueError(f"알 수 없는 조작: {a.get('do')}")
-        if a["do"] in ("click", "fill", "select", "press") and not isinstance(a.get("el"), int):
+        if a["do"] in ("click", "fill", "select", "press", "read") and not isinstance(a.get("el"), int):
             raise ValueError(f"{a['do']}에 요소 번호(el)가 없습니다")
     return {"say": str(data.get("say") or ""), "actions": acts}
 
 
-_DIRECT = {"클릭": "click", "입력": "fill", "비번": "fill", "선택": "select", "엔터": "press", "이동": "goto", "확인": "expect"}
+_DIRECT = {"클릭": "click", "입력": "fill", "비번": "fill", "선택": "select", "엔터": "press", "이동": "goto", "확인": "expect",
+           "읽기": "read"}
 
 
 def parse_direct(line: str) -> list[dict[str, Any]] | None:
@@ -170,6 +175,8 @@ def parse_direct(line: str) -> list[dict[str, Any]] | None:
         a["value"] = parts[2] if len(parts) > 2 else ""
     elif do == "press":
         a["key"] = parts[2] if len(parts) > 2 else "Enter"
+    elif do == "read":
+        a["name"] = parts[2].strip() if len(parts) > 2 else ""
     return [a]
 
 
@@ -178,11 +185,14 @@ def plan_text(a: dict[str, Any], by_idx: dict[int, dict[str, Any]]) -> str:
     target = describe(el) if el else f"[{a.get('el')}] (화면에 없는 번호)"
     return {"click": f"클릭: {target}", "fill": f"입력: {target} <- '{a.get('value', '')}'",
             "select": f"선택: {target} <- '{a.get('value', '')}'", "press": f"키 {a.get('key', 'Enter')}: {target}",
-            "goto": f"주소 이동: {a.get('url')}", "expect": f"확인: 화면에 '{a.get('text')}' 글자"}[a["do"]]
+            "goto": f"주소 이동: {a.get('url')}", "expect": f"확인: 화면에 '{a.get('text')}' 글자",
+            "read": f"값 읽기: {target} -> '{a.get('name') or '값'}'" + (" (표 전체)" if a.get("what") == "table" else "")}[a["do"]]
 
 
 # ---- 진행 (화면 없이 쓰는 핵심. 앱과 명령 창이 같이 쓴다) -------------------------------
-_VERB = {"click": "클릭", "fill": "입력", "select": "선택", "press": "키 누르기", "goto": "주소 이동", "expect": "화면 확인"}
+_VERB = {"click": "클릭", "fill": "입력", "select": "선택", "press": "키 누르기", "goto": "주소 이동", "expect": "화면 확인",
+         "read": "값 읽기", "upload": "파일 넣기"}
+_VAR = re.compile(r"\{\{var:(.+?)\}\}")
 
 
 def needs_of(actions: list[dict[str, Any]], by_idx: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -201,6 +211,11 @@ def needs_of(actions: list[dict[str, Any]], by_idx: dict[int, dict[str, Any]]) -
     return out
 
 
+_TABLE_JS = """el => { const t = el.closest('table');
+  if (!t) return [[(el.innerText || '').trim()]];
+  return Array.from(t.rows).map(r => Array.from(r.cells).map(c => (c.innerText || '').trim())); }"""
+
+
 class Workshop:
     """말로 지시하기의 핵심. 계획 -> (값 받기) -> 실행 -> 맞음/아니오. 사람과 묻고 답하는 일은 하지 않는다."""
 
@@ -210,9 +225,63 @@ class Workshop:
         self.targets = targets  # 대상 목록 (사이트, 프로그램). 없으면 사이트 하나짜리 옛 방식
         self.out_dir, self.system, self.task_name, self.template = Path(out_dir), system, task_name, template
         self.mark = len(session.events)
-        self.steps: list[dict[str, Any]] = []  # {"name", "start", "end"}
+        self.values: dict[str, Any] = {}  # 화면에서 읽어 둔 값 (이 PC에만 있다. LLM에 보내지 않고 저장하지 않는다)
+        self.edits: dict[str, Any] = {}   # 사람이 정한 것: 값의 출처, 되돌릴 수 없는 버튼 여부 등 (조작 id -> 설정)
+        self.plan: dict[str, Any] = {}    # 반복 구간, 단계 조건
+        self.mode = "guide"               # 처음 만든 방법 (record | guide). 코드 머리말에 적힌다
         self.last_list: list[dict[str, Any]] = []
         self.pending: dict[str, Any] | None = None  # 실행했고 맞음/아니오를 기다리는 단계
+
+    @property
+    def steps(self) -> list[dict[str, Any]]:
+        """지금까지 넣은 단계 (기록에서 읽는다. 단계를 지우거나 순서를 바꾸면 기록이 바뀐다)."""
+        names = dict.fromkeys(ev["step"] for ev in self.s.events if ev.get("step") and not ev.get("discard"))
+        return [{"name": n} for n in names]
+
+    def drop_step(self, name: str) -> str:
+        n = 0
+        for ev in self.s.events:
+            if ev.get("step") == name and not ev.get("discard"):
+                ev["discard"] = True
+                n += 1
+        return f"단계 '{name}'을(를) 뺐습니다. 화면은 그대로이니 필요하면 직접 되돌려 주세요." if n else "그런 단계가 없습니다."
+
+    def rename_step(self, old: str, new: str) -> str:
+        new = (new or "").strip()
+        if not new or new == old:
+            return "이름이 그대로입니다."
+        if any(st["name"] == new for st in self.steps):
+            raise ValueError(f"같은 이름의 단계가 이미 있습니다: {new}")
+        for ev in self.s.events:
+            if ev.get("step") == old:
+                ev["step"] = new
+        for box in (self.plan.get("conds") or {},):
+            if old in box:
+                box[new] = box.pop(old)
+        lp = self.plan.get("loop") or {}
+        for k in ("from", "to"):
+            if lp.get(k) == old:
+                lp[k] = new
+        return f"단계 이름을 '{new}'(으)로 바꿨습니다."
+
+    def move_step(self, name: str, delta: int) -> str:
+        """단계를 위(-1)나 아래(+1)로 옮긴다. 기록에서 그 단계의 조작 묶음을 통째로 옮긴다."""
+        names = [st["name"] for st in self.steps]
+        if name not in names:
+            return "그런 단계가 없습니다."
+        i = names.index(name)
+        j = i + (1 if delta > 0 else -1)
+        if not 0 <= j < len(names):
+            return "더 옮길 곳이 없습니다."
+        names[i], names[j] = names[j], names[i]
+        order = {n: k for k, n in enumerate(names)}
+        evs = self.s.events
+        stepped = [ev for ev in evs if ev.get("step") in order and not ev.get("discard")]
+        rest = [ev for ev in evs if not (ev.get("step") in order and not ev.get("discard"))]
+        stepped.sort(key=lambda ev: order[ev["step"]])  # 같은 단계 안의 순서는 그대로 (안정 정렬)
+        evs[:] = rest + stepped
+        self.mark = len(evs)
+        return f"단계 '{name}'을(를) {'아래' if delta > 0 else '위'}로 옮겼습니다."
 
     @property
     def is_desktop(self) -> bool:
@@ -264,7 +333,17 @@ class Workshop:
 
     # 실행
     def _resolve(self, a: dict[str, Any], values: dict[str, str]) -> str:
-        return values.get(str(a["_i"]), "") if "_i" in a else str(a.get("value") or "")
+        if "_i" in a:
+            return values.get(str(a["_i"]), "")
+        v = str(a.get("value") or "")
+        m = _VAR.fullmatch(v.strip())
+        if m:  # 앞에서 읽어 둔 값을 넣는다
+            name = m.group(1).strip()
+            if name not in self.values:
+                raise LookupError(f"'{name}'(이)라는 읽은 값이 없습니다. 먼저 그 값을 읽는 단계를 넣어 주세요 (지금 있는 것: {', '.join(self.values) or '없음'})")
+            a["_var"] = name
+            return str(self.values[name])
+        return v
 
     def run(self, plan: dict[str, Any], values: dict[str, str] | None = None) -> dict[str, Any]:
         """계획을 실행한다. 성공하면 pending이 생기고 confirm()을 기다린다. 실패하면 바로 되돌린다."""
@@ -277,6 +356,7 @@ class Workshop:
         if hasattr(self.s, "pump"):
             self.s.pump(0)  # 그동안 쌓인 사람의 조작 기록이 이 단계에 섞이지 않게 먼저 받아 둔다
         before_url, start = self._loc(), len(self.s.events)
+        self.read_now: list[tuple[str, Any]] = []
         try:
             expects = self._execute(acts, plan["planned"], values)
         except Exception as exc:
@@ -286,7 +366,7 @@ class Workshop:
         self.mark = start
         self.pending = {"name": plan["name"], "expects": expects, "before_url": before_url, "start": start,
                         "target": getattr(self.s, "active", None)}
-        return {"ok": True, "url": self._loc(), "title": self.s.title()}
+        return {"ok": True, "url": self._loc(), "title": self.s.title(), "reads": list(self.read_now)}
 
     def _execute(self, actions: list[dict[str, Any]], planned: list[dict[str, Any]], values: dict[str, str]) -> list[dict[str, Any]]:
         expects: list[dict[str, Any]] = []
@@ -307,10 +387,15 @@ class Workshop:
                     match = [e for e in self.s.elements() if _identity(e) == ident]
                     if not match:
                         raise LookupError(f"{a['el']}번 요소가 화면에서 사라졌습니다 (앞 조작으로 화면이 바뀌었을 수 있음)")
+                    if do == "read":
+                        got = self.s.read(match[0])
                     self.s.act(match[0], do, self._resolve(a, values) if do in ("fill", "select") else None,
                                a.get("key") or "Enter")
+                    if do == "read":
+                        self._after_read(mark, a, got)
                 self.s.settle()
                 self._hide_secret(mark, a)
+                self._mark_var(mark, a)
                 continue
             if do == "goto":
                 self.s.page.goto(a["url"])
@@ -333,9 +418,29 @@ class Workshop:
                     handle.select_option(label=self._resolve(a, values))
                 elif do == "press":
                     handle.press(a.get("key") or "Enter")
+                elif do == "read":
+                    table = a.get("what") == "table"
+                    got = handle.evaluate(_TABLE_JS) if table else handle.inner_text()
+                    # 녹화기의 'Alt+클릭 = 값 읽기'와 같은 방법으로 기록한다 (화면에는 클릭이 전달되지 않는다)
+                    handle.click(modifiers=["Alt", "Shift"] if table else ["Alt"])
+                    self.s.settle()
+                    self._after_read(mark, a, got)
             self.s.settle()
             self._hide_secret(mark, a)
+            self._mark_var(mark, a)
         return expects
+
+    def _after_read(self, mark: int, a: dict[str, Any], got: Any) -> None:
+        """읽은 값을 이 PC에만 담아 두고, 기록에는 '무엇을 어떤 이름으로 읽었는지'만 남긴다."""
+        name = (a.get("name") or "").strip() or f"값{len(self.values) + 1}"
+        evs = [ev for ev in self.s.events[mark:] if ev.get("kind") == "read"]
+        if not evs:
+            raise LookupError("값 읽기를 기록하지 못했습니다")
+        evs[-1]["var"] = name
+        if a.get("what") == "table":
+            evs[-1]["what"] = "table"
+        self.values[name] = got
+        self.read_now = getattr(self, "read_now", []) + [(name, got)]
 
     def _hide_secret(self, mark: int, a: dict[str, Any]) -> None:
         """'비밀 값'으로 넣은 것은 비밀번호 칸이 아니어도 값을 기록에서 지우고 비밀로 표시한다."""
@@ -344,6 +449,14 @@ class Workshop:
         for ev in self.s.events[mark:]:
             if ev.get("kind") == "input":
                 ev["value"], ev["secret"] = None, True
+
+    def _mark_var(self, mark: int, a: dict[str, Any]) -> None:
+        """읽어 둔 값을 넣은 조작: 값은 기록하지 않고 '어느 읽은 값을 넣었는지'만 남긴다."""
+        if not a.get("_var"):
+            return
+        for ev in self.s.events[mark:]:
+            if ev.get("kind") in ("input", "select"):
+                ev["value"], ev["src"] = None, {"type": "var", "name": a["_var"]}
 
     def _wait_text(self, text: str, timeout: float = 5.0) -> None:
         import time as _time
@@ -374,9 +487,13 @@ class Workshop:
         if ok:
             for ev in p["expects"]:
                 self.s.events.append({"kind": "expect", "text": ev.get("text"), "target": p.get("target")})
+            taken = [st["name"] for st in self.steps]
+            taken = set(taken[:-1])  # 바로 앞 단계와 같은 이름이면 그 단계에 이어 붙인다
+            base, k = name, 2
+            while name in taken:  # 단계 이름은 서로 달라야 한다 (지우기, 옮기기, 반복 구간이 이름으로 가리킨다)
+                name, k = f"{base} ({k})", k + 1
             for ev in self.s.events[start:]:
                 ev.setdefault("step", name)
-            self.steps.append({"name": name, "start": start, "end": len(self.s.events)})
             self.mark = len(self.s.events)
             return f"단계 {len(self.steps)} '{name}'을(를) 넣었습니다."
         self._rollback(start, p["before_url"])
@@ -412,11 +529,7 @@ class Workshop:
     def undo(self) -> str:
         if not self.steps:
             return "뺄 단계가 없습니다."
-        st = self.steps.pop()
-        for ev in self.s.events[st["start"]:st["end"]]:
-            ev["discard"] = True
-        where = "프로그램" if self.is_desktop else "브라우저"
-        return f"단계 '{st['name']}'을(를) 뺐습니다. {where} 화면은 그대로이니 필요하면 직접 되돌려 주세요."
+        return self.drop_step(self.steps[-1]["name"])
 
     # 결과
     def kept_events(self) -> list[dict[str, Any]]:
@@ -427,7 +540,7 @@ class Workshop:
         return list(firsts.values()) + [ev for ev in self.s.events if not ev.get("discard") and ev.get("step")]
 
     def builder(self) -> recording.Builder:
-        return recording.build(self.kept_events(), self.system, self.targets)
+        return recording.build(self.kept_events(), self.system, self.targets, self.edits)
 
     def step_views(self) -> list[dict[str, Any]]:
         b = self.builder()
@@ -441,9 +554,9 @@ class Workshop:
 
     def save(self) -> dict[str, Any]:
         events = self.kept_events()
-        b = recording.build(events, self.system, self.targets)
-        return codegen.write_task(b, self.out_dir, mode="guide", task_name=self.task_name, template=self.template,
-                                  events=events, targets=self.targets)
+        b = recording.build(events, self.system, self.targets, self.edits)
+        return codegen.write_task(b, self.out_dir, mode=self.mode, task_name=self.task_name, template=self.template,
+                                  events=events, targets=self.targets, plan=self.plan, edits=self.edits)
 
 
 def action_text(a: dict[str, Any], selectors: dict[str, Any], multi: bool = False) -> str:
@@ -454,21 +567,32 @@ def action_text(a: dict[str, Any], selectors: dict[str, Any], multi: bool = Fals
     text = "" if fp.get("tag") in ("select", "textarea") else fp.get("text")  # 선택 상자의 글자는 옵션 전체라 이름으로 안 씀
     name = fp.get("label") or text or fp.get("placeholder") or fp.get("name") or (a.get("key") or "").rsplit(".", 1)[-1]
     do = a["do"]
+    src = a.get("src") or {}
+    from_ = {"var": f"읽은 값 '{src.get('name')}'", "row": f"엑셀 열 '{src.get('name')}'",
+             "fixed": f"고정값 '{src.get('value') if src.get('value') is not None else a.get('value') or ''}'"}.get(src.get("type"))
+    pop = " (새 창)" if a.get("popup") else ""
     if do == "fill":
-        val = {"password": "(비밀번호)", "user": "(로그인 ID)"}.get(a.get("secret") or "", f"'{a.get('value') or ''}'")
-        return f"입력: {name} <- {val}"
+        val = from_ or {"password": "(비밀번호)", "user": "(로그인 ID)"}.get(a.get("secret") or "", f"'{a.get('value') or ''}'")
+        return f"입력{pop}: {name} <- {val}"
     if do == "select":
-        return f"선택: {name} <- '{a.get('label') or a.get('value') or ''}'"
+        return f"선택{pop}: {name} <- " + (from_ or f"'{a.get('label') or a.get('value') or ''}'")
+    if do == "read":
+        return f"값 읽기{pop}: {name} -> '{a.get('var')}'" + (" (표 전체)" if a.get("what") == "table" else "")
+    if do == "upload":
+        return f"파일 넣기{pop}: {name} <- " + (from_ or f"'{a.get('value') or ''}'")
     if do == "goto":
         return f"주소 이동: {a.get('url')}"
     if do == "expect":
         return f"화면 확인: '{a.get('text') or a.get('url') or ''}'"
     extra = " -> 다음 화면" if a.get("url_after") else ""
-    return f"{_VERB.get(do, do)}: {name}{extra}"
+    extra += " -> 새 창 열림" if a.get("opens_popup") else ""
+    extra += f" -> 파일 내려받기 ({a['download']})" if a.get("download") is not None else ""
+    return f"{_VERB.get(do, do)}{pop}: {name}{extra}"
 
 
 def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, timeout: int = 600,
-             on_event: Any = None) -> dict[str, Any]:
+             on_event: Any = None, inputs: dict[str, Any] | None = None, stop_before_critical: bool = False
+             ) -> dict[str, Any]:
     """저장한 과제를 새 브라우저로 처음부터 실행한다. 시험용 비밀 값은 임시 파일에만 두고 바로 지운다.
 
     on_event(로그 한 줄 dict): 실행 중 단계 시작/끝/실패를 바로 알려 준다 (앱 화면에 단계별로 보이기).
@@ -479,6 +603,13 @@ def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, ti
     sample = json.loads((out_dir / "input.sample.json").read_text(encoding="utf-8"))
     if secrets:
         sample["secrets"] = secrets
+    if inputs:
+        sample["inputs"] = {**(sample.get("inputs") or {}), **inputs}
+    env = dict(os.environ)
+    if stop_before_critical:  # 제출, 결재 같은 버튼은 누르기 직전에 멈춘다 (실제로 제출되지 않게)
+        env["A360KIT_STOP_BEFORE_CRITICAL"] = "1"
+    else:
+        env.pop("A360KIT_STOP_BEFORE_CRITICAL", None)
     out = out_dir / ".studio" / "test_output.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
@@ -493,7 +624,8 @@ def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, ti
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(sample, f, ensure_ascii=False)
         proc = subprocess.Popen([sys.executable, "-m", "a360kit.runner", "--script", str(out_dir / "main.py"),
-                                 "--input", tmp, "--output", str(out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                 "--input", tmp, "--output", str(out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env=env)
         pos, start = 0, _time.monotonic()
         while True:
             done = proc.poll() is not None

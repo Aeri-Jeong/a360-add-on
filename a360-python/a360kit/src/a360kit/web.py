@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .context import TaskContext
-from .errors import ScreenMismatchError
+from .errors import ScreenMismatchError, stop_before_critical
 from .selectors import SelectorProvider, to_playwright
 
 # 셀렉터 저장소 키 형식: 시스템.화면.요소 (예: ERP.login.user_id)
@@ -47,6 +47,26 @@ def _watch_dialogs(ctx: TaskContext, raw: Any) -> None:
     raw.on("dialog", on_dialog)
 
 
+def _tab_capturer(raw: Any, n: int) -> Any:
+    def capture(c: TaskContext, step_name: str) -> list[Path]:
+        safe = "".join(ch if ch.isalnum() else "_" for ch in step_name)[:40]
+        out: list[Path] = []
+        try:
+            if raw.is_closed():
+                return out
+            shot = c.artifact_path(f"fail_{safe}_tab{n}.png")
+            raw.screenshot(path=str(shot), full_page=True)
+            out.append(shot)
+            html = c.artifact_path(f"fail_{safe}_tab{n}.html")
+            html.write_text(raw.content(), encoding="utf-8")
+            out.append(html)
+        except Exception as exc:
+            c.log.warning("tab_capture_failed", error=str(exc))
+        return out
+
+    return capture
+
+
 class Page:
     def __init__(self, ctx: TaskContext, raw: Any, selectors: SelectorProvider | None):
         self.ctx, self.raw, self.selectors = ctx, raw, selectors
@@ -64,13 +84,15 @@ class Page:
         if timeout_ms is None:
             timeout_ms = default_timeout_ms()
         entry = self.selectors.get(key_or_selector)
-        locs = [self.raw.locator(to_playwright(c)).first for c in entry.candidates]
         deadline = _t.monotonic() + timeout_ms / 1000
+        locs: list[Any] = []
 
         def seen() -> int | None:
+            nonlocal locs
+            locs = self._locs(entry)  # iframe은 늦게 뜰 수 있어 볼 때마다 다시 찾는다
             for i, loc in enumerate(locs):
                 try:
-                    if loc.is_visible():
+                    if loc is not None and loc.is_visible():
                         return i
                 except Exception:
                     continue
@@ -90,7 +112,23 @@ class Page:
             if _t.monotonic() >= deadline:
                 break
             _t.sleep(0.1)
+        if entry.frame:
+            raise LookupError(f"셀렉터 '{entry.key}'를 iframe({entry.frame}) 안에서 찾지 못했습니다.")
         return self._heal(entry, critical)
+
+    def _locs(self, entry: Any) -> list[Any]:
+        """후보마다 Locator 하나. 요소가 iframe 안에 있으면(entry.frame) 주소가 맞는 iframe 안에서 찾는다."""
+        root: Any = self.raw
+        if getattr(entry, "frame", ""):
+            root = next((f for f in self.raw.frames if f != self.raw.main_frame and entry.frame in f.url), None)
+            if root is None:
+                return [None for _ in entry.candidates]
+        return [root.locator(to_playwright(c)).first for c in entry.candidates]
+
+    def _entry(self, key: str) -> Any:
+        if self.selectors is None or not _STORE_KEY.match(key):
+            return None
+        return self.selectors.get(key)
 
     def _heal(self, entry: Any, critical: bool):
         from . import healing
@@ -183,7 +221,10 @@ class Page:
 
     def click(self, key: str, critical: bool = False, timeout_ms: int | None = None, **kw: Any) -> None:
         """critical=True: 제출, 승인처럼 되돌릴 수 없는 클릭. 자동 복구 기준이 더 엄격해진다."""
-        self.locate(key, timeout_ms=timeout_ms, critical=critical).click(**kw)
+        loc = self.locate(key, timeout_ms=timeout_ms, critical=critical)
+        if critical:
+            stop_before_critical(key)  # 시험 실행에서는 여기서 멈춘다 (요소가 있는 것까지는 확인됨)
+        loc.click(**kw)
 
     def fill(self, key: str, value: str, timeout_ms: int | None = None, **kw: Any) -> None:
         loc = self.locate(key, timeout_ms=timeout_ms)
@@ -203,21 +244,78 @@ class Page:
         """이 요소가 화면에 보이는지 (없어도 오류를 내지 않는다). '결과가 없으면 ...' 같은 갈림에 쓴다."""
         import time as _t
 
-        if self.selectors is None or not _STORE_KEY.match(key):
-            locs = [self.raw.locator(key).first]
-        else:
-            locs = [self.raw.locator(to_playwright(c)).first for c in self.selectors.get(key).candidates]
+        entry = self._entry(key)
         deadline = _t.monotonic() + timeout_ms / 1000
         while True:
-            for loc in locs:
+            for loc in ([self.raw.locator(key).first] if entry is None else self._locs(entry)):
                 try:
-                    if loc.is_visible():
+                    if loc is not None and loc.is_visible():
                         return True
                 except Exception:
                     pass
             if _t.monotonic() >= deadline:
                 return False
             _t.sleep(0.1)
+
+    def table(self, key: str, timeout_ms: int | None = None) -> list[list[str]]:
+        """이 요소가 들어 있는 표 전체를 읽는다: 줄마다 칸 글자의 목록. (표가 아니면 그 요소의 글자 한 칸)"""
+        return self.locate(key, timeout_ms=timeout_ms).evaluate(
+            """el => { const t = el.closest('table');
+                      if (!t) return [[(el.innerText || '').trim()]];
+                      return Array.from(t.rows).map(r => Array.from(r.cells).map(c => (c.innerText || '').trim())); }""")
+
+    def download(self, key: str, save_dir: str | Path | None = None, timeout_ms: int | None = None,
+                 critical: bool = False) -> str:
+        """이 요소를 눌러 파일을 내려받고, 저장한 파일 경로를 돌려준다. save_dir을 안 주면 실행 기록 폴더의 downloads."""
+        loc = self.locate(key, timeout_ms=timeout_ms, critical=critical)
+        if critical:
+            stop_before_critical(key)
+        with self.raw.expect_download(timeout=max(timeout_ms or 0, 60000)) as info:
+            loc.click()
+        d = info.value
+        folder = Path(save_dir) if save_dir else self.ctx.artifacts_dir / "downloads"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (d.suggested_filename or "download")
+        d.save_as(str(path))
+        self.ctx.log.info("download", key=key, path=str(path))
+        return str(path)
+
+    def upload(self, key: str, path: str | Path | list[str], timeout_ms: int | None = None) -> None:
+        """파일 선택 칸(input type=file)에 파일을 넣는다. 파일 고르기 창을 띄우지 않는다."""
+        import time as _t
+
+        files = [str(p) for p in path] if isinstance(path, (list, tuple)) else str(path)
+        for f in ([files] if isinstance(files, str) else files):
+            if not Path(f).is_file():
+                raise FileNotFoundError(f"올릴 파일이 없습니다: {f}")
+        entry = self._entry(key)
+        deadline = _t.monotonic() + (timeout_ms or default_timeout_ms()) / 1000
+        while True:  # 파일 칸은 보통 화면에 숨겨져 있다. 보이는지가 아니라 있는지만 본다
+            for loc in ([self.raw.locator(key).first] if entry is None else self._locs(entry)):
+                try:
+                    if loc is not None and loc.count():
+                        loc.set_input_files(files)
+                        return
+                except Exception:
+                    continue
+            if _t.monotonic() >= deadline:
+                raise LookupError(f"파일 선택 칸 '{key}'를 화면에서 찾지 못했습니다.")
+            _t.sleep(0.2)
+
+    def click_popup(self, key: str, timeout_ms: int | None = None, critical: bool = False) -> "Page":
+        """이 요소를 누르면 새 창(팝업, 새 탭)이 열릴 때: 누르고, 열린 창을 Page로 돌려준다."""
+        loc = self.locate(key, timeout_ms=timeout_ms, critical=critical)
+        if critical:
+            stop_before_critical(key)
+        with self.raw.expect_popup(timeout=timeout_ms or default_timeout_ms()) as info:
+            loc.click()
+        raw = info.value
+        page = Page(self.ctx, raw, self.selectors)
+        _watch_dialogs(self.ctx, raw)
+        n = sum(1 for k in self.ctx._probes if k.startswith("web")) + 1
+        self.ctx.add_capturer(_tab_capturer(raw, n))
+        self.ctx.add_probe(f"web{n}", lambda: {"url": raw.url, "title": page._title()})
+        return page
 
     def new_tab(self, url: str | None = None) -> "Page":
         """같은 브라우저에 새 탭을 연다 (로그인 상태를 같이 쓴다). 여러 사이트를 오가는 과제에서 사이트마다 탭 하나."""
@@ -226,21 +324,7 @@ class Page:
         _watch_dialogs(self.ctx, raw)
         n = sum(1 for k in self.ctx._probes if k.startswith("web")) + 1
 
-        def capture(c: TaskContext, step_name: str) -> list[Path]:
-            safe = "".join(ch if ch.isalnum() else "_" for ch in step_name)[:40]
-            out: list[Path] = []
-            try:
-                shot = c.artifact_path(f"fail_{safe}_tab{n}.png")
-                raw.screenshot(path=str(shot), full_page=True)
-                out.append(shot)
-                html = c.artifact_path(f"fail_{safe}_tab{n}.html")
-                html.write_text(raw.content(), encoding="utf-8")
-                out.append(html)
-            except Exception as exc:
-                c.log.warning("tab_capture_failed", error=str(exc))
-            return out
-
-        self.ctx.add_capturer(capture)
+        self.ctx.add_capturer(_tab_capturer(raw, n))
         self.ctx.add_probe(f"web{n}", lambda: {"url": raw.url, "title": page._title()})
         if url:
             raw.goto(url)

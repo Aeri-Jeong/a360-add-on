@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .context import TaskContext
-from .errors import ScreenMismatchError
+from .errors import ScreenMismatchError, stop_before_critical
 from .selectors import SelectorProvider
 
 _STORE_KEY = re.compile(r"^[A-Za-z][\w-]*\.[\w-]+\.[\w-]+$")
@@ -82,6 +82,14 @@ class Window:
         # 데스크톱은 자동 복구를 하지 않는다. 틀린 버튼을 누르는 것보다 멈추는 편이 안전하다
         raise LookupError(f"셀렉터 '{entry.key}'의 uia 후보 {len(cands)}개가 모두 화면에서 찾히지 않습니다.")
 
+    def exists(self, key: str | dict[str, Any], timeout_s: float = 2.0) -> bool:
+        """이 요소가 화면에 있는지 (없어도 오류를 내지 않는다). '결과가 없으면 ...' 같은 갈림에 쓴다."""
+        try:
+            self.locate(key, timeout_s=timeout_s)
+            return True
+        except LookupError:
+            return False
+
     def front(self) -> None:
         """이 창을 맨 앞으로 가져온다. 여러 프로그램을 오가는 과제에서 클릭이 다른 창에 떨어지지 않게 한다."""
         try:
@@ -93,6 +101,7 @@ class Window:
         el = self.locate(key)
         if critical:
             self.ctx.log.info("critical_click", target=str(key))
+            stop_before_critical(str(key))  # 시험 실행에서는 여기서 멈춘다
         self.front()
         el.click_input(**kw)
 

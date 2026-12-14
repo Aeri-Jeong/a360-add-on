@@ -5,6 +5,7 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let S = { version: -1 };
   let lastNote = 0, lastShot = 0, view = "home", fileTab = "main.py", stoppedPolling = false;
+  let wantResult = false;  // 과제를 다시 열었을 때: 결과 화면을 보여 준다
 
   async function api(path, body) {
     const opt = { headers: { "X-Studio-Token": TOKEN } };
@@ -69,7 +70,8 @@
 
     if (S.proposal) $("btnApply").disabled = $("btnApplyOnly").disabled = (S.proposal.errors || []).length > 0 || !!S.busy;
     if (!p) { show("home"); return; }
-    if (S.result && (!prev.result || prev.result.dir !== S.result.dir || prev.result.files?.["main.py"] !== S.result.files?.["main.py"])) {
+    if (S.result && (wantResult || !prev.result || prev.result.dir !== S.result.dir || prev.result.files?.["main.py"] !== S.result.files?.["main.py"])) {
+      wantResult = false;
       renderResult(); show("result");
     } else if (view === "home") {
       show("work");
@@ -77,7 +79,8 @@
     if (JSON.stringify(S.test) !== JSON.stringify(prev.test)) renderTest();
     if (JSON.stringify(S.proposal) !== JSON.stringify(prev.proposal)) renderProposal();
     renderPaste2();
-    if (S.result && prev.result && JSON.stringify(S.result.files) !== JSON.stringify(prev.result.files)) renderResult();
+    if (S.result && prev.result && JSON.stringify(S.result) !== JSON.stringify(prev.result)) renderResult();
+    if (S.result && JSON.stringify(S.excel) !== JSON.stringify(prev.excel)) renderResult();
     renderWork();
     if (S.shot_at && S.shot_at !== lastShot) { lastShot = S.shot_at; loadShot(); }
   }
@@ -85,21 +88,23 @@
   function renderWork() {
     const rec = S.project.mode === "record";
     renderTargets(rec);
-    $("panelRecord").hidden = !rec || S.phase === "done";
-    $("panelGuide").hidden = rec;
-    $("btnUndo").hidden = rec;
-    $("workBar").hidden = rec;
-    $("stepsTitle").textContent = rec ? "녹화된 조작" : "만든 단계";
+    const live = S.phase !== "done" || !S.result;  // 대상이 열려 있어 단계를 더 만들 수 있는지
+    const recording = rec && S.phase === "recording";
+    $("panelRecord").hidden = !recording;
+    $("panelGuide").hidden = rec || !live;
+    $("btnUndo").hidden = recording;
+    $("workBar").hidden = recording;
+    $("btnSave").textContent = S.result ? "코드 다시 만들기" : "코드 만들기";
+    $("saveHint").textContent = S.result ? "지금 단계로 main.py를 새로 만듭니다 (이전 코드는 .studio/history에 남습니다)" : "지금까지 쌓은 단계로 과제 폴더를 만듭니다";
+    $("stepsTitle").textContent = recording ? "녹화된 조작" : "만든 단계";
     const list = $("stepList");
-    if (rec) {
+    if (recording) {
       list.className = "step-list live";
       list.innerHTML = (S.live || []).map((t, i) => `<li><span class="num">${i + 1}</span> ${esc(t)}</li>`).join("");
       $("stepsEmpty").hidden = (S.live || []).length > 0;
     } else {
       list.className = "step-list";
-      list.innerHTML = (S.steps || []).map((s, i) => `<li><div class="sname"><span class="num">${i + 1}</span>${esc(s.name)}</div>
-        <ul>${s.actions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></li>`).join("");
-      $("stepsEmpty").hidden = (S.steps || []).length > 0;
+      renderSteps();
     }
     // 가운데 카드
     $("cardPlan").hidden = S.phase !== "planned" || !S.plan;
@@ -113,6 +118,20 @@
     $("scrTitle").textContent = S.screen?.title || "";
     $("scrUrl").textContent = S.screen?.url || "";
     renderElements();
+  }
+
+  let stepsKey = "";
+  function renderSteps() {
+    const key = JSON.stringify(S.steps || []) + (S.phase || "");
+    if (key === stepsKey) return;
+    stepsKey = key;
+    const list = $("stepList");
+    list.className = "step-list";
+    const n = (S.steps || []).length;
+    list.innerHTML = (S.steps || []).map((s, i) => `<li data-step="${esc(s.name)}"><div class="sname"><span class="num">${i + 1}</span><span class="sn">${esc(s.name)}</span>
+        <span class="sops"><button class="ghost xs" data-sop="up" title="위로" ${i === 0 ? "disabled" : ""}>▲</button><button class="ghost xs" data-sop="down" title="아래로" ${i === n - 1 ? "disabled" : ""}>▼</button><button class="ghost xs" data-sop="rename" title="이름 바꾸기">이름</button><button class="ghost xs" data-sop="drop" title="이 단계 빼기">빼기</button></span></div>
+        <ul>${s.actions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></li>`).join("");
+    $("stepsEmpty").hidden = n > 0;
   }
 
   let planKey = "";
@@ -143,9 +162,9 @@
       let btns = "";
       if (!rec) {
         if (pw) btns = `<button class="ghost" data-act="secret" data-el="${e.idx}">비밀 값 넣기</button>`;
-        else if (typing) btns = `<input data-val="${e.idx}" placeholder="넣을 글자"><button class="ghost" data-act="fill" data-el="${e.idx}">입력</button>`;
+        else if (typing) btns = `<input data-val="${e.idx}" placeholder="넣을 글자"><button class="ghost" data-act="fill" data-el="${e.idx}">입력</button><button class="ghost" data-act="read" data-el="${e.idx}">읽기</button>`;
         else if (sel) btns = `<input data-val="${e.idx}" placeholder="고를 항목"><button class="ghost" data-act="select" data-el="${e.idx}">선택</button>`;
-        else btns = `<button class="ghost" data-act="click" data-el="${e.idx}">클릭</button>`;
+        else btns = `<button class="ghost" data-act="click" data-el="${e.idx}">클릭</button><button class="ghost" data-act="read" data-el="${e.idx}">읽기</button>`;
       }
       return `<li><span class="t" title="${esc(e.text)}">${esc(e.text)}</span>${btns}</li>`;
     }).join("") || `<li class="muted">'불러오기'를 누르면 지금 화면의 버튼, 입력칸이 나옵니다.</li>`;
@@ -188,7 +207,10 @@
       <label>${esc(s)} 시험 계정 ID<input data-sec="${esc(s)}" data-f="user" autocomplete="off"></label>
       <label>${esc(s)} 시험 비밀번호<input data-sec="${esc(s)}" data-f="password" type="password" autocomplete="off"></label>`).join("");
     $("sysName").textContent = (r.secrets || [])[0] || (S.project.system || "시스템 이름");
-    $("btnBackWork").hidden = S.project.mode === "record";
+    $("cardRebuild").hidden = !r.dirty;
+    renderValues();
+    renderPlanEdit();
+    renderTestInputs();
     if (document.activeElement !== $("taskDesc") && !$("taskDesc").value) $("taskDesc").value = S.description || "";
     renderTest();
     renderProposal();
@@ -198,11 +220,147 @@
     const t = S.test;
     const cls = (s) => (s.ok === null ? "run" : s.ok ? "ok" : "bad");
     const word = (s) => (s.ok === null ? "실행 중" : s.ok ? "성공" : "실패");
+    const last = !t || t.running ? "" : t.stopped
+      ? `<li class="ok"><b>제출 직전까지 성공</b><br>'${esc(t.stopped_at || "")}' 단계의 되돌릴 수 없는 버튼은 누르지 않고 멈췄습니다. 끝까지 해 보려면 위 체크를 켜고 다시 실행하세요.</li>`
+      : `<li class="${t.ok ? "ok" : "bad"}"><b>${t.ok ? "시험 실행 성공" : "시험 실행 실패"}</b>${t.error ? "<br>" + esc(t.error) : ""}</li>`;
     $("testList").innerHTML = !t ? "" :
-      t.steps.map((s) => `<li class="${cls(s)}">${word(s)} · ${esc(s.name)}${s.error ? "<br>" + esc(s.error) : ""}</li>`).join("") +
-      (t.running ? "" : `<li class="${t.ok ? "ok" : "bad"}"><b>${t.ok ? "시험 실행 성공" : "시험 실행 실패"}</b>${t.error ? "<br>" + esc(t.error) : ""}</li>`);
+      t.steps.map((s) => `<li class="${cls(s)}">${word(s)} · ${esc(s.name)}${s.error ? "<br>" + esc(s.error) : ""}</li>`).join("") + last;
     $("btnRepair").hidden = !(t && t.can_repair);
+    const failed = !!(t && !t.running && !t.ok && t.cause);
+    $("failBox").hidden = !failed;
+    if (failed) {
+      $("failCause").textContent = (t.failed_step ? `'${t.failed_step}' 단계: ` : "") + t.cause;
+      $("failHint").textContent = t.hint || "";
+      $("failShot").hidden = !t.shot;
+      if (t.shot && $("failShot").dataset.at !== String(t.shot)) {
+        $("failShot").dataset.at = String(t.shot);
+        api("/api/fail_shot?t=" + t.shot).then((r) => r.blob()).then((b) => { $("failShot").src = URL.createObjectURL(b); }).catch(() => { $("failShot").hidden = true; });
+      }
+    }
+    const res = t && !t.running && t.ok && t.result ? t.result : null;
+    $("testResult").hidden = !res;
+    if (res) $("testResult").textContent = "돌려준 결과 (bot이 받는 값)\n" + JSON.stringify(res, null, 2);
   }
+
+  // ---- 값 정하기 -------------------------------------------------------------------
+  const SRC_LABEL = { input: "실행 때 받는 값", fixed: "고정값", "var": "화면에서 읽은 값", row: "엑셀 열", secret: "비밀 값" };
+  let valuesKey = "";
+  function renderValues() {
+    const r = S.result;
+    const cols = (S.excel && S.excel.columns) || [];
+    const key = JSON.stringify([r.actions, r.vars, cols]);
+    if (key === valuesKey) return;
+    valuesKey = key;
+    const rows = (r.actions || []).filter((a) => ["fill", "select", "upload", "read", "click"].includes(a.do));
+    let group = null;
+    $("valueRows").innerHTML = rows.map((a) => {
+      let head = "";
+      if (a.group !== group) { group = a.group; head = `<div class="vgroup">${esc(group)}</div>`; }
+      let ctl = "";
+      if (a.do === "click") {
+        ctl = `<label class="check-line"><input type="checkbox" data-crit="${esc(a.id)}" ${a.critical ? "checked" : ""}> 되돌릴 수 없는 버튼 <small>시험 실행 때 누르기 직전에 멈춥니다</small></label>`;
+      } else if (a.do === "read") {
+        ctl = `<input data-var="${esc(a.id)}" value="${esc(a.var || "")}" placeholder="이름 (예: 금액)" title="읽은 값의 이름. bot에 돌려주는 결과의 이름이기도 합니다">
+          <select data-what="${esc(a.id)}"><option value="text" ${a.what !== "table" ? "selected" : ""}>글자</option><option value="table" ${a.what === "table" ? "selected" : ""}>표 전체</option></select>`;
+      } else {
+        const t = (a.src && a.src.type) || "input";
+        const opts = Object.keys(SRC_LABEL).filter((k) => a.do !== "upload" || k !== "secret")
+          .map((k) => `<option value="${k}" ${k === t ? "selected" : ""}>${SRC_LABEL[k]}</option>`).join("");
+        let extra = "";
+        if (t === "fixed") extra = `<input data-srcval="${esc(a.id)}" value="${esc(a.src.value ?? a.value ?? "")}" placeholder="항상 넣을 값">`;
+        else if (t === "var") extra = `<select data-srcname="${esc(a.id)}"><option value="">(읽은 값 고르기)</option>${(r.vars || []).map((v) => `<option ${v === a.src.name ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>`;
+        else if (t === "row") extra = cols.length
+          ? `<select data-srcname="${esc(a.id)}"><option value="">(열 고르기)</option>${cols.map((v) => `<option ${v === a.src.name ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>`
+          : `<input data-srcname="${esc(a.id)}" value="${esc(a.src.name || "")}" placeholder="열 제목 (아래 '반복과 조건'에서 제목 줄을 읽으면 고를 수 있습니다)">`;
+        else if (t === "input") extra = `<input data-srcname="${esc(a.id)}" value="${esc(a.src.name || "")}" placeholder="입력 이름 (비우면 자동)" pattern="[A-Za-z_][A-Za-z0-9_]*" title="bot이 넘겨줄 입력의 이름 (영어)">`;
+        ctl = `<select data-src="${esc(a.id)}">${opts}</select>${extra}`;
+      }
+      return `${head}<div class="vrow" data-id="${esc(a.id)}"><span class="vt" title="${esc(a.id)}">${esc(a.text)}</span><span class="vc">${ctl}</span></div>`;
+    }).join("") || `<p class="muted">정할 값이 없습니다.</p>`;
+  }
+  function sendSrc(id) {
+    const row = [...document.querySelectorAll("#valueRows .vrow")].find((x) => x.dataset.id === id);
+    if (!row) return;
+    const type = row.querySelector("select[data-src]").value;
+    const name = row.querySelector("[data-srcname]")?.value.trim() || "";
+    const value = row.querySelector("[data-srcval]")?.value ?? "";
+    const a = (S.result.actions || []).find((x) => x.id === id) || {};
+    const typeChanged = type !== ((a.src && a.src.type) || "input");
+    if (!typeChanged && (type === "var" || type === "row") && !name) return;
+    if (typeChanged && (type === "var" || type === "row")) {
+      // 종류만 먼저 바꾸면 이름을 고를 칸이 없다: 고를 수 있는 것이 하나면 그것으로, 아니면 칸만 보여 준다
+      const pool = type === "var" ? (S.result.vars || []) : ((S.excel && S.excel.columns) || []);
+      if (pool.length === 1) return cmd("set_edit", { id, src: { type, name: pool[0] } });
+      a.src = { type, name: "" }; valuesKey = ""; renderValues(); return;
+    }
+    cmd("set_edit", { id, src: { type, name: typeChanged ? "" : name, value: type === "fixed" ? (typeChanged ? (a.value ?? "") : value) : undefined } });
+  }
+  $("valueRows").addEventListener("change", (ev) => {
+    const t = ev.target;
+    if (t.dataset.crit) cmd("set_edit", { id: t.dataset.crit, critical: t.checked });
+    else if (t.dataset.var) cmd("set_edit", { id: t.dataset.var, var: t.value.trim() });
+    else if (t.dataset.what) cmd("set_edit", { id: t.dataset.what, what: t.value });
+    else if (t.dataset.src || t.dataset.srcname || t.dataset.srcval) sendSrc(t.dataset.src || t.dataset.srcname || t.dataset.srcval);
+  });
+
+  // ---- 반복과 조건 -----------------------------------------------------------------
+  let planEditKey = "";
+  function renderPlanEdit() {
+    const r = S.result, plan = r.plan || {}, lp = plan.loop || {};
+    const key = JSON.stringify([r.groups, plan, r.keys, S.excel]);
+    if (key === planEditKey) return;
+    planEditKey = key;
+    const opt = (sel) => (r.groups || []).map((g) => `<option ${g === sel ? "selected" : ""}>${esc(g)}</option>`).join("");
+    $("loopFrom").innerHTML = opt(lp.from);
+    $("loopTo").innerHTML = opt(lp.to || lp.from);
+    if (document.activeElement !== $("loopPath")) $("loopPath").value = (S.excel && S.excel.path) || lp.sample || $("loopPath").value || "";
+    $("loopCols").textContent = S.excel ? (S.excel.error ? "읽지 못했습니다: " + S.excel.error : "열: " + (S.excel.columns || []).join(", "))
+      : lp.from ? `지금 '${lp.from}'부터 '${lp.to || lp.from}'까지 줄마다 반복합니다` : "";
+    $("btnLoopOff").hidden = !lp.from;
+    const conds = plan.conds || {};
+    const keyOpts = (sel) => `<option value="">(요소 고르기)</option>` + (r.keys || []).map((k) => `<option value="${esc(k.key)}" ${k.key === sel ? "selected" : ""}>${esc(k.text)} · ${esc(k.key)}</option>`).join("");
+    $("condRows").innerHTML = (r.groups || []).map((g) => {
+      const c = conds[g] || {};
+      return `<div class="vrow" data-group="${esc(g)}"><span class="vt">${esc(g)}</span><span class="vc">
+        <select data-when><option value="">항상 실행</option><option value="exists" ${c.when === "exists" ? "selected" : ""}>이 요소가 보일 때만</option><option value="missing" ${c.when === "missing" ? "selected" : ""}>이 요소가 안 보일 때만</option></select>
+        <select data-key ${c.when ? "" : "hidden"}>${keyOpts(c.key)}</select></span></div>`;
+    }).join("");
+  }
+  $("btnHeaders").onclick = () => cmd("excel_headers", { path: $("loopPath").value });
+  $("btnLoopSet").onclick = () => {
+    if (!$("loopPath").value.trim()) return toast("엑셀 또는 CSV 파일 경로를 넣어 주세요", "error");
+    cmd("set_plan", { loop: { from: $("loopFrom").value, to: $("loopTo").value, input: "excel_path", sample: $("loopPath").value.trim().replace(/^"|"$/g, "") } });
+    if (!S.excel) cmd("excel_headers", { path: $("loopPath").value });
+  };
+  $("btnLoopOff").onclick = () => cmd("set_plan", { loop: null });
+  $("condRows").addEventListener("change", (ev) => {
+    const row = ev.target.closest(".vrow");
+    const when = row.querySelector("[data-when]").value, keySel = row.querySelector("[data-key]");
+    keySel.hidden = !when;
+    const conds = Object.assign({}, (S.result.plan || {}).conds || {});
+    if (!when) delete conds[row.dataset.group];
+    else if (keySel.value) conds[row.dataset.group] = { when, key: keySel.value };
+    else return;
+    cmd("set_plan", { conds });
+  });
+  $("btnRebuild").onclick = () => cmd("save");
+
+  // ---- 시험 입력값 -----------------------------------------------------------------
+  function renderTestInputs() {
+    const inputs = S.result.inputs || {};
+    const key = JSON.stringify(Object.keys(inputs));
+    const box = $("testInputs");
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.innerHTML = Object.keys(inputs).map((k) =>
+      `<label>${esc(k)} <small>시험에 쓸 입력값</small><input data-inp="${esc(k)}" value="${esc(inputs[k])}" autocomplete="off"></label>`).join("");
+  }
+  const testInputs = () => {
+    const out = {};
+    document.querySelectorAll("#testInputs input[data-inp]").forEach((i) => (out[i.dataset.inp] = i.value));
+    return out;
+  };
+  const testBody = () => ({ secrets: testSecrets(), inputs: testInputs(), real: $("testReal").checked });
 
   let propView = "diff";
   function renderProposal() {
@@ -315,7 +473,8 @@
     if (!b) return;
     const el = Number(b.dataset.el), act = b.dataset.act;
     const val = $("elList").querySelector(`input[data-val="${el}"]`)?.value || "";
-    if (act === "secret") cmd("direct", { do: "fill", el, secret: true });
+    if (act === "read") { cmd("direct", { do: "read", el, name: $("readName").value.trim() }); $("readName").value = ""; }
+    else if (act === "secret") cmd("direct", { do: "fill", el, secret: true });
     else cmd("direct", { do: act, el, value: val });
   });
   $("btnNew").onclick = () => { if (confirm("지금 과제를 닫고 새 과제를 시작할까요? 코드 만들기를 하지 않은 단계는 사라집니다.")) { cmd("close"); show("home"); } };
@@ -323,7 +482,25 @@
     const b = ev.target.closest("button[data-file]");
     if (b) { fileTab = b.dataset.file; renderResult(); }
   });
-  $("btnTest").onclick = () => cmd("test", { secrets: testSecrets() });
+  $("btnTest").onclick = () => cmd("test", testBody());
+  $("stepList").addEventListener("click", (ev) => {
+    const b = ev.target.closest("button[data-sop]");
+    if (!b) return;
+    const li = b.closest("li[data-step]"), name = li.dataset.step, op = b.dataset.sop;
+    if (op === "rename") {
+      const sn = li.querySelector(".sn");
+      const inp = document.createElement("input");
+      inp.value = name; inp.className = "rename";
+      sn.replaceWith(inp); inp.focus(); inp.select();
+      const done = (ok) => { stepsKey = ""; if (ok && inp.value.trim() && inp.value.trim() !== name) cmd("step_op", { op: "rename", name, new: inp.value.trim() }); else renderSteps(); };
+      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); done(true); } else if (e.key === "Escape") done(false); });
+      inp.addEventListener("blur", () => done(true), { once: true });
+      return;
+    }
+    cmd("step_op", { op, name });
+  });
+  $("openForm").addEventListener("submit", (ev) => { ev.preventDefault(); lastShot = 0; wantResult = true; cmd("open", { dir: ev.target.elements.dir.value }); });
+  $("btnResume").onclick = async () => { await cmd("resume"); show("work"); };
   $("btnDraft").onclick = () => cmd("draft", { description: $("taskDesc").value });
   $("btnRepair").onclick = () => cmd("repair");
   $("propTabs").addEventListener("click", (ev) => {
@@ -337,7 +514,7 @@
     });
     return secrets;
   };
-  $("btnApply").onclick = async () => { await cmd("apply_proposal"); cmd("test", { secrets: testSecrets() }); };
+  $("btnApply").onclick = async () => { await cmd("apply_proposal"); cmd("test", testBody()); };
   $("btnApplyOnly").onclick = () => cmd("apply_proposal");
   $("btnDiscard").onclick = () => cmd("discard_proposal");
   $("btnCopyQ2").onclick = async () => {
@@ -348,6 +525,22 @@
   $("btnPasteCancel2").onclick = () => cmd("cancel_plan");
   $("btnFolder").onclick = () => api("/api/open_folder", {}).catch((e) => toast(e.message, "error"));
   $("btnBackWork").onclick = () => show("work");
+
+  // ---- 허용 주소 ------------------------------------------------------------------
+  $("btnHosts").onclick = async () => {
+    const r = await api("/api/hosts");
+    $("hostsText").value = (r.hosts || []).join("\n");
+    $("hostsPath").textContent = "저장 위치: " + r.path;
+    $("dlgHosts").showModal();
+  };
+  $("btnHostsSave").onclick = async () => {
+    try {
+      const hosts = $("hostsText").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      const r = await api("/api/hosts", { hosts });
+      toast(`허용 주소 ${r.hosts.length}개를 저장했습니다`);
+      $("dlgHosts").close();
+    } catch (e) { toast(e.message, "error"); }
+  };
 
   // ---- LLM 설정 -------------------------------------------------------------------
   const CFG_FIELDS = ["inhouse.url", "inhouse.model", "inhouse.key_env", "inhouse.system_name", "inhouse.user_id", "inhouse.user_type", "api.base_url", "api.model", "api.api_key_env", "claude.cmd", "claude.model", "opencode.cmd", "opencode.model", "llm"];

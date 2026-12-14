@@ -11,9 +11,9 @@
         return {"count": 12}
 """
 from .context import TaskContext
-from .errors import BusinessError, ContractError, ScreenMismatchError
+from .errors import BusinessError, ContractError, DryRunStop, ScreenMismatchError
 from .step import step
 from .task import task
 
-__all__ = ["task", "step", "TaskContext", "BusinessError", "ContractError", "ScreenMismatchError"]
+__all__ = ["task", "step", "TaskContext", "BusinessError", "ContractError", "DryRunStop", "ScreenMismatchError"]
 __version__ = "0.1.0"

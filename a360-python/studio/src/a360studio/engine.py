@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import author, brains, codegen, recording
-from .guide import Workshop, describe, parse_direct, test_run
+from .guide import Workshop, action_text, describe, parse_direct, test_run
 
 PHASES = ("idle", "recording", "guiding", "busy", "planned", "paste", "executed", "manual", "done")
 
@@ -49,6 +49,28 @@ class _Say:
         return ""
 
 
+class _Offline:
+    """화면이 열려 있지 않을 때의 기록 보관함 (녹화를 끝낸 뒤, 만들어 둔 과제를 다시 열었을 때)."""
+
+    closed = True
+    active = None
+
+    def __init__(self, events: list[dict[str, Any]]):
+        self.events = events
+
+
+CAUSES = {  # 시험 실행 실패를 쉬운 말로: (원인, 해 볼 것)
+    "LookupError": ("화면에서 그 버튼이나 입력칸을 찾지 못했습니다",
+                    "화면이 아직 안 떴거나, 화면 모양이 녹화 때와 다릅니다. 아래 그림이 기대한 화면인지 보세요. 맞는 화면인데 못 찾았다면 'LLM으로 실패한 단계 고치기'를 누르세요."),
+    "ScreenMismatchError": ("기대한 화면이 아닙니다",
+                            "앞 단계에서 다른 화면으로 넘어갔습니다. 로그인 실패, 입력값 오류, 안내 창이 흔한 원인입니다. 아래 그림에서 화면의 안내 글을 확인하세요."),
+    "TimeoutError": ("기다려도 화면이 바뀌지 않았습니다", "시스템이 느리면 기다리는 시간을 늘려야 합니다. 'LLM으로 실패한 단계 고치기'로 고칠 수 있습니다."),
+    "BusinessError": ("업무 규칙에 따라 멈췄습니다 (오류가 아닐 수 있습니다)", "'데이터 없음'처럼 정상적인 중단일 수 있습니다. 멈춘 이유를 읽어 보세요."),
+    "KeyError": ("필요한 입력값이나 계정이 없습니다", "시험 실행 칸의 입력값과 시험 계정을 채웠는지 확인하세요."),
+    "FileNotFoundError": ("파일이 없습니다", "입력값에 적은 파일 경로가 맞는지 확인하세요."),
+}
+
+
 class Engine:
     def __init__(self, *, headless: bool = False, channel: str | None = None, session_factory: Callable | None = None,
                  brain_factory: Callable[[], Any] | None = None, desktop_factory: Callable | None = None):
@@ -70,6 +92,7 @@ class Engine:
         self._author_builder: recording.Builder | None = None  # 코드 만들기 때의 조작 기록 (LLM 초안용)
         self._last_test: dict[str, Any] | None = None
         self._proposal: dict[str, Any] | None = None
+        self._fail_shot: Path | None = None
         self.state: dict[str, Any] = {"phase": "idle", "notes": [], "busy": "", "project": None, "steps": [],
                                       "live": [], "plan": None, "paste": None, "screen": None, "elements": [],
                                       "result": None, "test": None, "llm": None, "llm_check": None, "error": None, "targets": [],
@@ -90,6 +113,14 @@ class Engine:
 
     def shot(self) -> bytes | None:
         return self.screenshot
+
+    def fail_shot(self) -> bytes | None:
+        """시험 실행이 실패한 순간의 화면 그림."""
+        p = self._fail_shot
+        try:
+            return p.read_bytes() if p and p.is_file() else None
+        except OSError:
+            return None
 
     def wait_idle(self, timeout: float = 60) -> dict[str, Any]:
         """시험용: 명령이 다 처리될 때까지 기다린다."""
@@ -381,14 +412,18 @@ class Engine:
             a["value"] = b.get("value", "")
         if b.get("secret"):
             a["value"] = "{{secret}}"
-        desc = {"click": "클릭", "fill": "입력", "select": "선택", "press": "Enter"}.get(a["do"], a["do"])
+        if a["do"] == "read":
+            a["name"] = (b.get("name") or "").strip()
+            if b.get("what") == "table":
+                a["what"] = "table"
+        desc = {"click": "클릭", "fill": "입력", "select": "선택", "press": "Enter", "read": "값 읽기"}.get(a["do"], a["do"])
         el = next((e for e in self.work.last_list if e["idx"] == a["el"]), None)
         self._show_plan(self.work.plan_direct([a], f"{desc} {describe(el).split(' ', 1)[-1] if el else a['el']}"))
 
     def cmd_cancel_plan(self, b: dict[str, Any]) -> None:
         self.plan = self.paste = None
-        back = "done" if self.project and self.project["mode"] == "record" and self.state.get("result") else (
-            "recording" if self.project and self.project["mode"] == "record" else "guiding")
+        live = self.session is not None and not self.session.closed
+        back = "done" if not live else ("recording" if self.project and self.project["mode"] == "record" else "guiding")
         self._set(plan=None, paste=None, phase=back)
 
     def cmd_run_plan(self, b: dict[str, Any]) -> None:
@@ -396,6 +431,9 @@ class Engine:
             return
         plan, self.plan = self.plan, None
         res = self.work.run(plan, b.get("values") or {})
+        for name, got in res.get("reads") or []:  # 읽은 값은 이 화면에만 보여 준다 (LLM에 보내지 않고 저장하지 않는다)
+            shown = f"표 {len(got)}줄" if isinstance(got, list) else f"'{str(got)[:60]}'"
+            self.note(f"읽은 값 '{name}': {shown}")
         if not res["ok"]:
             self.note(f"실행하지 못했습니다: {res['error']}. 화면을 되돌렸습니다.", "error")
             self._set(phase="guiding", plan=None)
@@ -423,28 +461,170 @@ class Engine:
         self._refresh(shot=True)
 
     def cmd_save(self, b: dict[str, Any], quiet: bool = False) -> None:
-        """코드 만들기. 녹화 방식이면 녹화를 끝내고 브라우저를 닫는다."""
-        if self.project is None:
+        """코드 만들기. 녹화 방식이면 녹화를 끝내고 브라우저를 닫는다. 이미 만든 뒤에는 '코드 다시 만들기'."""
+        if self.project is None or self.work is None:
             return
-        out = Path(self.project["out"])
-        if self.project["mode"] == "record":
-            if self.session is not None and not self.session.closed:
+        if self.project["mode"] == "record" and self.session is not None:
+            if not self.session.closed:
                 self.session.settle()
-            events = self._by_time(list(self.session.events)) if self.session else []
+            events = self._by_time(list(self.session.events))
+            # 녹화한 조작에 단계 이름을 붙여 둔다 (단계를 빼거나 옮기고, 나중에 이어서 만들 수 있게)
             bld = recording.build(events, self.project.get("system"), self.project["targets"])
-            res = codegen.write_task(bld, out, mode="record", task_name=self.project["name"], events=events,
-                                     targets=self.project["targets"])
-            self._author_builder = bld
+            recording.assign_steps(events, codegen.action_groups(bld, self.project["targets"]), bld)
             self._close()
+            self.work.s = _Offline(events)
+            self.work.mode = "record"
             self._set(phase="done")
-        else:
-            res = self.work.save()
-            self._author_builder = self.work.builder()
-        res["files"] = {n: (out / n).read_text(encoding="utf-8") for n in ("main.py", "selectors.json", "input.sample.json")}
-        res["secrets"] = list((json.loads(res["files"]["input.sample.json"]).get("secrets") or {}).keys())
-        self._set(result=res)
+        res = self.work.save()
+        self._author_builder = self.work.builder()
+        self._publish(res)
         if not quiet:
             self.note(f"코드를 만들었습니다: {res['dir']}")
+
+    def _publish(self, res: dict[str, Any] | None = None, dirty: bool = False) -> None:
+        """결과 화면에 보여 줄 것: 파일, 조작 목록(값 정하기), 단계 이름(반복, 조건), 읽은 값 이름."""
+        out = Path(self.project["out"])
+        res = dict(res if res is not None else (self.state.get("result") or {"dir": str(out), "todos": []}))
+        res["files"] = {n: (out / n).read_text(encoding="utf-8") for n in ("main.py", "selectors.json", "input.sample.json")
+                        if (out / n).exists()}
+        sample = json.loads(res["files"].get("input.sample.json") or "{}")
+        res["secrets"] = list((sample.get("secrets") or {}).keys())
+        res["inputs"] = sample.get("inputs") or {}
+        bld = self.work.builder()
+        targets = self.project["targets"]
+        multi = len(targets) > 1
+        groups = codegen.action_groups(bld, targets)
+        res["actions"] = [{"id": a["id"], "do": a["do"], "text": action_text(a, bld.selectors, multi), "group": g,
+                           "src": a.get("src") or ({"type": "secret"} if a.get("secret") else {"type": "input"}),
+                           "critical": bool(a.get("critical")), "var": a.get("var"), "what": a.get("what"),
+                           "value": a.get("value") if not a.get("secret") else None}
+                          for a, g in zip(bld.actions, groups) if a.get("id") and g is not None]
+        res["groups"] = codegen.group_names(bld, targets)
+        res["keys"] = [{"key": k, "text": (v.get("fingerprint") or {}).get("label") or (v.get("fingerprint") or {}).get("text") or k}
+                       for k, v in bld.selectors.items()]
+        res["vars"] = list(dict.fromkeys(a["var"] for a in bld.actions if a["do"] == "read"))
+        res["plan"], res["edits"] = self.work.plan, self.work.edits
+        res["dirty"] = dirty  # 값, 반복, 단계를 바꿨는데 아직 코드를 다시 만들지 않음
+        self._set(result=res, steps=self.work.step_views())
+
+    # ---- 값 정하기, 반복과 조건, 단계 고치기 ---------------------------------------------
+    def _need_work(self) -> None:
+        if self.project is None or self.work is None:
+            raise ValueError("열려 있는 과제가 없습니다")
+
+    def cmd_set_edit(self, b: dict[str, Any]) -> None:
+        """조작 하나의 설정을 바꾼다. {id, src: {type, name, value}, critical, var, what, drop}"""
+        self._need_work()
+        aid = str(b.get("id") or "")
+        e = dict(self.work.edits.get(aid) or {})
+        if isinstance(b.get("src"), dict):
+            src = {k: b["src"].get(k) for k in ("type", "name", "value") if b["src"].get(k) not in (None, "")}
+            if src.get("type") not in ("input", "fixed", "var", "row", "secret"):
+                raise ValueError("값의 종류를 골라 주세요")
+            if src["type"] in ("var", "row") and not src.get("name"):
+                raise ValueError("읽은 값이나 엑셀 열의 이름을 골라 주세요")
+            e["src"] = src
+        for k in ("critical", "drop"):
+            if k in b:
+                e[k] = bool(b[k])
+        for k in ("var", "what"):
+            if b.get(k):
+                e[k] = str(b[k]).strip()
+        self.work.edits[aid] = e
+        self._publish(dirty=True)
+
+    def cmd_set_plan(self, b: dict[str, Any]) -> None:
+        """반복(엑셀 줄마다)과 단계 조건을 정한다. {loop: {from, to, input, sample} | None, conds: {단계: {when, key}}}"""
+        self._need_work()
+        if "loop" in b:
+            lp = b["loop"]
+            if lp and lp.get("from"):
+                self.work.plan["loop"] = {k: lp.get(k) for k in ("from", "to", "input", "sample") if lp.get(k)}
+            else:
+                self.work.plan.pop("loop", None)
+        if "conds" in b:
+            self.work.plan["conds"] = {name: {"when": c.get("when"), "key": c.get("key")}
+                                       for name, c in (b["conds"] or {}).items() if c and c.get("key") and c.get("when") in ("exists", "missing")}
+        self._publish(dirty=True)
+
+    def cmd_excel_headers(self, b: dict[str, Any]) -> None:
+        """엑셀(CSV) 파일의 제목 줄을 읽는다 (반복에서 어느 열을 어느 칸에 넣을지 고르게)."""
+        from a360kit import data
+
+        path = (b.get("path") or "").strip().strip('"')
+        try:
+            self._set(excel={"path": path, "columns": data.headers(path), "error": None})
+        except Exception as exc:
+            self._set(excel={"path": path, "columns": [], "error": f"{exc}"})
+
+    def cmd_step_op(self, b: dict[str, Any]) -> None:
+        """단계 고치기. {op: drop | rename | up | down, name, new}"""
+        self._need_work()
+        if self.state.get("phase") in ("planned", "executed", "manual", "paste"):
+            raise ValueError("지금 단계의 확인을 먼저 끝내 주세요")
+        op, name = b.get("op"), b.get("name") or ""
+        msg = {"drop": lambda: self.work.drop_step(name), "rename": lambda: self.work.rename_step(name, b.get("new") or ""),
+               "up": lambda: self.work.move_step(name, -1), "down": lambda: self.work.move_step(name, 1)}[op]()
+        self.note(msg)
+        if self.state.get("result"):
+            self._publish(dirty=True)
+        else:
+            self._set(steps=self.work.step_views())
+
+    # ---- 만들어 둔 과제 다시 열기 --------------------------------------------------------
+    def cmd_open(self, b: dict[str, Any]) -> None:
+        """과제 폴더를 다시 연다. 값, 반복, 단계를 고치거나 이어서 만들 수 있다. main.py는 '코드 다시 만들기' 전에는 그대로 둔다."""
+        out = Path((b.get("dir") or "").strip().strip('"')).expanduser()
+        rec_p = out / "recording.json"
+        if not rec_p.is_file() or not (out / "main.py").is_file():
+            raise ValueError(f"스튜디오로 만든 과제 폴더가 아닙니다 (recording.json, main.py가 있어야 함): {out}")
+        rec = json.loads(rec_p.read_text(encoding="utf-8"))
+        events = rec.get("events") or []
+        targets = rec.get("targets")
+        if not targets:  # 옛 버전으로 만든 과제: 사이트 하나
+            sel = json.loads((out / "selectors.json").read_text(encoding="utf-8")) if (out / "selectors.json").exists() else {}
+            url = next((ev.get("url") for ev in events if ev.get("kind") == "nav"), "") or ""
+            name = next(iter(sel), "SITE1.x.y").split(".")[0]
+            targets = [{"kind": "web", "name": name, "url": url}]
+            for ev in events:
+                ev.setdefault("target", name)
+        self.cmd_close({})
+        name = rec.get("task_name") or out.name
+        self.project = {"name": name, "url": targets[0].get("url", ""), "system": targets[0]["name"], "out": str(out),
+                        "mode": rec.get("mode") or "guide", "targets": targets}
+        self.work = Workshop(_Offline(events), None, out, system=self.project["system"], task_name=name, targets=targets)
+        self.work.mode = self.project["mode"]
+        self.work.edits, self.work.plan = rec.get("edits") or {}, rec.get("plan") or {}
+        if any(ev.get("kind") in ("click", "input", "select", "press") and not ev.get("step") for ev in events):
+            bld = recording.build(events, self.project["system"], targets)
+            recording.assign_steps(events, codegen.action_groups(bld, targets), bld)
+        self._author_builder = self.work.builder()
+        self._set(project=self.project, phase="done", plan=None, paste=None, test=None, proposal=None, live=[], elements=[],
+                  targets=[{"name": t["name"], "kind": t["kind"], "where": t.get("url") or t.get("path"), "active": False}
+                           for t in targets])
+        self._publish({"dir": str(out), "todos": [], "opened": True})
+        self.note(f"과제를 열었습니다: {out}. 넣었던 값은 저장돼 있지 않으니 시험 실행 때 입력값을 확인해 주세요.")
+
+    def cmd_resume(self, b: dict[str, Any]) -> None:
+        """다시 연 과제(또는 녹화를 끝낸 과제)의 대상을 열어 단계를 이어서 만든다 (말로 지시하기, 직접 조작)."""
+        from .session import MultiSession
+
+        self._need_work()
+        if self.session is not None and not self.session.closed:
+            return
+        old = list(self.work.s.events)
+        self._close()
+        self.session = MultiSession(self.project["targets"], web_factory=self._web, desktop_factory=self._desktop)
+        self.session.events[:0] = old  # 앞서 만든 기록 뒤에 이어서 쌓는다
+        self.work.s = self.session
+        self.work.mark = len(self.session.events)
+        self.work.last_list = []
+        self.project["mode"] = "guide"
+        self._ensure_brain()
+        self._set(project=self.project, phase="guiding", plan=None, paste=None, elements=[])
+        self.note("대상을 다시 열었습니다. 이어서 할 화면까지 직접 간 다음, 말로 지시하거나 '직접 조작을 단계로 넣기'로 단계를 더하세요. "
+                  "더한 단계는 맨 뒤에 붙습니다. 왼쪽 단계 목록에서 위아래로 옮길 수 있습니다.")
+        self._refresh(shot=True)
 
     def cmd_test(self, b: dict[str, Any]) -> None:
         """저장한 과제를 새 브라우저로 처음부터 한 단계씩 실행. secrets는 저장하지 않는다. 단계 결과가 바로바로 화면에 보인다."""
@@ -470,15 +650,38 @@ class Engine:
             self._set(test={"running": True, "steps": [dict(x) for x in live], "ok": None, "error": None})
 
         self._set(test={"running": True, "steps": [], "ok": None, "error": None})
-        res = test_run(Path(self.project["out"]), b.get("secrets") or None, on_event=on_event)
+        out = Path(self.project["out"])
+        inputs = b.get("inputs") if isinstance(b.get("inputs"), dict) else None
+        if inputs:  # 화면에서 고친 시험 입력값은 예시 파일에도 남긴다 (비밀 값은 남기지 않는다)
+            sp = out / "input.sample.json"
+            sample = json.loads(sp.read_text(encoding="utf-8"))
+            sample["inputs"] = {**(sample.get("inputs") or {}), **inputs}
+            sp.write_text(json.dumps(sample, ensure_ascii=False, indent=2), encoding="utf-8")
+        real = bool(b.get("real"))  # 제출, 결재 버튼까지 실제로 누를지. 기본은 누르기 직전에 멈춘다
+        res = test_run(out, b.get("secrets") or None, on_event=on_event, inputs=inputs, stop_before_critical=not real)
         self._last_test = res
-        steps = [{"name": s["name"], "ok": s["status"] == "success", "error": s.get("error")} for s in res.get("steps", [])]
         err = res.get("error") or {}
-        self._set(test={"running": False, "ok": res.get("status") == "success", "steps": steps,
-                        "error": f"{err.get('type', '')}: {err.get('message', '')}".strip(": ") if err else None,
-                        "can_repair": res.get("status") != "success" and bool(err)})
-        self.note("시험 실행 결과: " + ("성공" if res.get("status") == "success" else "실패"),
-                  "info" if res.get("status") == "success" else "error")
+        stopped = err.get("code") == "DRY_RUN_STOP"
+        steps = [{"name": s["name"], "ok": s["status"] == "success" or (stopped and s["name"] == err.get("step")),
+                  "error": None if stopped else s.get("error")} for s in res.get("steps", [])]
+        ok = res.get("status") == "success" or stopped
+        cause = hint = None
+        self._fail_shot = None
+        if err and not stopped:
+            cause, hint = CAUSES.get(err.get("type") or "", ("실행 중 오류가 났습니다", "'LLM으로 실패한 단계 고치기'를 눌러 보세요."))
+            shots = sorted((out / ".studio" / "artifacts").glob("fail_*.png"), key=lambda p: p.stat().st_mtime)
+            self._fail_shot = shots[-1] if shots else None
+        self._set(test={"running": False, "ok": ok, "steps": steps, "stopped": stopped,
+                        "stopped_at": err.get("step") if stopped else None,
+                        "error": f"{err.get('type', '')}: {(str(err.get('message') or '').splitlines() or [''])[0]}".strip(": ") if err and not stopped else None,
+                        "cause": cause, "hint": hint, "failed_step": err.get("step") if err and not stopped else None,
+                        "shot": time.time() if self._fail_shot else None,
+                        "result": res.get("result") if res.get("status") == "success" else None,
+                        "can_repair": not ok and bool(err) and err.get("kind") != "business"})
+        if inputs:
+            self._publish(dirty=bool((self.state.get("result") or {}).get("dirty")))
+        self.note("시험 실행 결과: " + ("제출 직전까지 성공 (되돌릴 수 없는 버튼은 누르지 않았습니다)" if stopped else "성공" if ok else "실패"),
+                  "info" if ok else "error")
 
     # ---- LLM이 통째로 쓰고, 실패한 단계만 고치기 ---------------------------------------------
     def _kinds(self) -> set[str]:
@@ -500,9 +703,7 @@ class Engine:
             raise ValueError("먼저 '코드 만들기'를 해 주세요")
         desc = (b.get("description") or "").strip()
         self._set(description=desc)
-        if self._author_builder is None:
-            data = json.loads((self._task_dir() / "recording.json").read_text(encoding="utf-8"))
-            self._author_builder = recording.build(data["events"], self.project.get("system"), self.project["targets"])
+        self._author_builder = self.work.builder()
         code = (self._task_dir() / "main.py").read_text(encoding="utf-8")
         prompt = author.draft_prompt(desc, self._author_builder, code, self._system(), self.project["targets"])
         self._ask_author("draft", author.system_for("draft", self._kinds(), len(self._systems()) > 1), prompt, None)
@@ -571,9 +772,8 @@ class Engine:
         backup = author.apply(self._task_dir(), self._proposal)
         self._proposal = None
         out = self._task_dir()
-        res = dict(self.state["result"])
-        res["files"] = {n: (out / n).read_text(encoding="utf-8") for n in ("main.py", "selectors.json", "input.sample.json")}
-        self._set(proposal=None, result=res, test=None)
+        self._set(proposal=None, test=None)
+        self._publish(dirty=bool((self.state.get("result") or {}).get("dirty")))
         self.note(f"새 코드를 적용했습니다 (이전 코드: {backup.name}). '시험 실행'으로 확인해 주세요.")
 
     def cmd_discard_proposal(self, b: dict[str, Any]) -> None:
@@ -652,9 +852,9 @@ class Engine:
     def cmd_close(self, b: dict[str, Any]) -> None:
         self._close()
         self.project = self.work = self.plan = self.paste = None
-        self._author_builder = self._last_test = self._proposal = None
+        self._author_builder = self._last_test = self._proposal = self._fail_shot = None
         self._set(phase="idle", project=None, steps=[], live=[], plan=None, paste=None, screen=None, elements=[], targets=[],
-                  result=None, test=None, proposal=None, description="")
+                  result=None, test=None, proposal=None, description="", excel=None)
 
     def cmd_llm_check(self, b: dict[str, Any]) -> None:
         results: list[dict[str, Any]] = []
@@ -668,4 +868,5 @@ _BUSY = {"start": "브라우저를 여는 중", "instruct": "LLM에게 묻는 �
          "run_plan": "브라우저에서 실행하는 중", "confirm": "정리하는 중", "save": "코드를 만드는 중",
          "test": "새 브라우저로 처음부터 실행하는 중 (1~2분)", "llm_check": "LLM 연결을 시험하는 중",
          "elements": "화면 요소를 읽는 중", "draft": "LLM이 시연 전체를 보고 코드를 쓰는 중 (1~3분)",
-         "repair": "LLM이 실패한 단계를 고치는 중", "apply_proposal": "새 코드를 적용하는 중"}
+         "repair": "LLM이 실패한 단계를 고치는 중", "apply_proposal": "새 코드를 적용하는 중",
+         "open": "과제를 여는 중", "resume": "대상을 다시 여는 중", "excel_headers": "엑셀 제목 줄을 읽는 중"}

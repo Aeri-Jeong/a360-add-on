@@ -65,13 +65,131 @@ def _ident(name: str) -> str:
     return re.sub(r"\W", "_", name)
 
 
+class _Gen:
+    """조작 하나를 코드 줄로 바꾸는 공통 부분 (사이트 하나짜리 코드와 여러 대상 코드가 같이 쓴다)."""
+
+    def __init__(self, plan: dict[str, Any] | None = None):
+        self.inputs: dict[str, Any] = {}
+        self.used_names: dict[str, int] = {}
+        self.todos: list[str] = []
+        self.uses_values = False
+        self.uses_data = False
+        self.plan = plan or {}
+        self.downloads = 0
+
+    def value(self, a: dict[str, Any], secret_name: str) -> str:
+        """넣는 값을 코드에서 어떻게 적을지: 비밀 값, 고정값, 읽은 값, 엑셀 열, 실행 때 받는 값."""
+        src = a.get("src") or {}
+        kind = src.get("type") or ("secret" if a.get("secret") else "input")
+        if kind == "secret" or a.get("secret"):
+            return f"ctx.secret({secret_name!r}).{a.get('secret') or 'password'}"
+        if kind == "fixed":
+            return repr(str(src.get("value") if src.get("value") is not None else a.get("value") or a.get("label") or ""))
+        if kind == "var":
+            self.uses_values = True
+            return f"values[{src.get('name') or ''!r}]"
+        if kind == "row":
+            return f"row[{src.get('name') or ''!r}]"
+        nm = slug(src.get("name"), "") or _input_name(a["key"], self.used_names)
+        self.inputs.setdefault(nm, a.get("label") or a.get("value") or "" if a["do"] == "select" else a.get("value") or "")
+        return f"inputs[{nm!r}]"
+
+    def lines(self, a: dict[str, Any], v: str, secret_name: str, desk: bool = False) -> list[str] | None:
+        """click, fill, select, press, read, upload 한 조작의 코드 줄. 그 밖의 조작(goto, expect)은 None."""
+        do, key = a["do"], a.get("key")
+        if a.get("popup"):
+            v = f"{v}_pop{a['popup']}"  # 새 창 안의 조작
+        crit = ", critical=True" if a.get("critical") else ""
+        if do == "click":
+            if a.get("opens_popup"):
+                return [f"{v}_pop{a['opens_popup']} = {v}.click_popup({key!r}{crit})  # 누르면 새 창이 열린다. 그 창에서 이어서 한다"]
+            if a.get("download") is not None and not desk:
+                self.downloads += 1
+                self.uses_values = True
+                name = "내려받은_파일" + ("" if self.downloads == 1 else f"_{self.downloads}")
+                return [f"values[{name!r}] = {v}.download({key!r}, inputs.get('save_dir'){crit})  # 파일을 내려받고 저장한 경로를 담는다"]
+            return [f"{v}.click({key!r}{crit})"]
+        if do == "fill":
+            return [f"{v}.{'type' if desk else 'fill'}({key!r}, {self.value(a, secret_name)})"]
+        if do == "select":
+            val = self.value(a, secret_name)
+            return [f"{v}.locate({key!r}).select({val})" if desk else f"{v}.locate({key!r}).select_option(label={val})"]
+        if do == "press":
+            k = str(a.get("value") or "Enter")
+            return [f"{v}.locate({key!r}).type_keys({KEYS.get(k, '{ENTER}')!r})" if desk else f"{v}.locate({key!r}).press({k!r})"]
+        if do == "read":
+            self.uses_values = True
+            fn = "table" if a.get("what") == "table" and not desk else "text"
+            return [f"values[{a.get('var') or '값'!r}] = {v}.{fn}({key!r})  # 화면에서 읽은 값"
+                    + (" (표 전체: 줄마다 칸 글자 목록)" if fn == "table" else "")]
+        if do == "upload":
+            src = a.get("src") or {}
+            if not src:
+                a = dict(a, src={"type": "input", "name": "upload_file" if "upload_file" not in self.inputs else ""})
+            return [f"{v}.upload({key!r}, {self.value(a, secret_name)})  # 파일 선택 칸에 파일 넣기 (파일 경로)"]
+        return None
+
+    # ---- 반복(엑셀 줄마다)과 조건(요소가 보일 때만) ---------------------------------------
+    def loop_open(self, name: str) -> list[str]:
+        lp = self.plan.get("loop") or {}
+        if not lp or lp.get("from") != name:
+            return []
+        self.uses_data = True
+        nm = slug(lp.get("input"), "") or "excel_path"
+        self.inputs.setdefault(nm, lp.get("sample") or "")
+        return [f"rows = data.read_rows(inputs[{nm!r}])  # 엑셀(또는 CSV)의 첫 줄은 제목, 그다음 줄부터 한 줄씩",
+                "for n, row in enumerate(rows, 1):"]
+
+    def loop_close(self, name: str) -> bool:
+        lp = self.plan.get("loop") or {}
+        return bool(lp) and (lp.get("to") or lp.get("from")) == name
+
+    def cond(self, name: str, var_of: Any) -> str | None:
+        c = (self.plan.get("conds") or {}).get(name)
+        if not c or not c.get("key"):
+            return None
+        return f"if {'not ' if c.get('when') == 'missing' else ''}{var_of(c['key'])}.exists({c['key']!r}):"
+
+
+def group_names(b: Builder, targets: list[dict[str, Any]] | None = None) -> list[str]:
+    """코드의 단계 이름 (번호 없이). 반복 구간과 조건을 고를 때 화면에 보여 준다."""
+    out: list[str] = []
+    for name in action_groups(b, targets):
+        if name is not None and (not out or out[-1] != name):
+            out.append(name)
+    return out
+
+
+def action_groups(b: Builder, targets: list[dict[str, Any]] | None = None) -> list[str | None]:
+    """조작마다 그 조작이 들어가는 단계 이름 (b.actions와 같은 순서. 코드에 안 들어가는 조작은 None)."""
+    multi = use_multi(targets)
+    specs = {t["name"]: t for t in targets or []}
+    out: list[str | None] = []
+    loc: dict[Any, str] = dict(b.starts)
+    cur = b.start_url or ""
+    for a in b.actions:
+        n = a.get("target")
+        if multi:
+            if n not in specs:
+                out.append(None)
+                continue
+            desk = specs[n]["kind"] == "desktop"
+            name = a.get("step") or f"{n} {screen_of(a.get('screen_url') or loc.get(n) or '')} {'창' if desk else '화면'}"
+            loc[n] = a.get("url_after") or (a["url"] if a.get("do") == "goto" else loc.get(n) or "")
+        else:
+            name = a.get("step") or f"{screen_of(a.get('screen_url') or cur)} 화면"
+            cur = a.get("url_after") or (a["url"] if a.get("do") == "goto" else cur)
+        out.append(name)
+    return out
+
+
 def use_multi(targets: list[dict[str, Any]] | None) -> bool:
     """대상이 여러 개거나 데스크톱 프로그램이 있으면 여러 대상용 코드로 만든다."""
     return bool(targets) and (len(targets) > 1 or any(t["kind"] == "desktop" for t in targets))
 
 
-def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any]]
-                 ) -> tuple[str, dict[str, Any], list[str]]:
+def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any]],
+                 plan: dict[str, Any] | None = None) -> tuple[str, dict[str, Any], list[str]]:
     """사이트 여러 개, 데스크톱 프로그램 여러 개를 오가는 과제의 main.py.
 
     사이트는 한 브라우저의 탭 하나씩(page 변수), 프로그램은 실행 파일 경로로 붙는 창 하나씩(win 변수).
@@ -85,16 +203,22 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
     var.update({n: ("win" if len(desks) == 1 else f"win_{_ident(n).lower()}") for n in desks})
     const = {n: f"{_ident(n).upper()}_{'URL' if specs[n]['kind'] == 'web' else 'PATH'}" for n in specs}
     lines: list[str] = []
-    todos: list[str] = list(dict.fromkeys(b.warnings))
-    inputs: dict[str, Any] = {}
-    used_names: dict[str, int] = {}
+    g = _Gen(plan)
+    todos = g.todos
+    todos += list(dict.fromkeys(b.warnings))
+    inputs = g.inputs
+    depth = 0  # 들여쓰기: 반복(for) 안이면 +1, 조건(if) 안이면 +1
+    in_loop = False
     secret_targets = list(dict.fromkeys(a["target"] for a in b.actions if a.get("secret") and a.get("target")))
     cur: dict[str, str] = {n: b.starts.get(n) or "" for n in specs}
     opened: list[str] = []
     title_changed = False
 
     def emit(s: str = "", d: int = 2) -> None:
-        lines.append("    " * d + s if s else "")
+        lines.append("    " * (d + depth) + s if s else "")
+
+    def var_of_key(key: str) -> str:
+        return var.get(key.split(".")[0], "page")
 
     def is_desk(n: str) -> bool:
         return specs[n]["kind"] == "desktop"
@@ -138,35 +262,36 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
                 prev = n
         num += 1
         emit("", 1)
-        emit(f"with step({f'{num}. {name}'!r}):", 1)
+        opening = g.loop_open(name)
+        if opening:
+            # 반복 안에서 처음 쓰는 대상은 반복 전에 한 번만 연다
+            names = [nm for nm, _ in groups]
+            end = (plan or {}).get("loop", {}).get("to") or name
+            last_i = max(names.index(end) if end in names else 0, names.index(name))
+            for _, inner in groups[names.index(name):last_i + 1]:
+                for n in dict.fromkeys(a["target"] for a in inner):
+                    if n not in opened:
+                        open_target(n)
+                        prev = n
+            emit("", 1)
+            for ln in opening:
+                emit(ln, 1)
+            in_loop, depth = True, 1
+        cond = g.cond(name, var_of_key)
+        if cond:
+            emit(cond, 1)
+            depth += 1
+        emit(_step_line(num, name, in_loop), 1)
         for a in acts:
             n, do, key = a["target"], a["do"], a.get("key")
             v = var[n]
             if n != prev:  # 다른 대상으로 넘어간다: 그 탭이나 창을 앞으로
                 emit(f"{v}.front()" if is_desk(n) else f"{v}.bring_to_front()")
                 prev = n
-            if a.get("frame_url"):
-                emit(f"# TODO(studio): 이 요소는 iframe({a['frame_url']}) 안에 있다. a360kit Page는 아직 iframe을 직접 다루지 않는다")
-                todos.append(f"iframe 안 요소: {key}")
-            if do == "click":
-                emit(f"{v}.click({key!r}{', critical=True' if a.get('critical') else ''})")
-            elif do == "fill":
-                fn = "type" if is_desk(n) else "fill"
-                if a.get("secret"):
-                    emit(f"{v}.{fn}({key!r}, ctx.secret({n!r}).{a['secret']})")
-                else:
-                    nm = _input_name(key, used_names)
-                    inputs[nm] = a.get("value") or ""
-                    emit(f"{v}.{fn}({key!r}, inputs[{nm!r}])")
-            elif do == "select":
-                nm = _input_name(key, used_names)
-                inputs[nm] = a.get("label") or a.get("value") or ""
-                emit(f"{v}.locate({key!r}).select(inputs[{nm!r}])" if is_desk(n)
-                     else f"{v}.locate({key!r}).select_option(label=inputs[{nm!r}])")
-            elif do == "press":
-                k = str(a.get("value") or "Enter")
-                emit(f"{v}.locate({key!r}).type_keys({KEYS.get(k, '{ENTER}')!r})" if is_desk(n)
-                     else f"{v}.locate({key!r}).press({k!r})")
+            code = g.lines(a, v, n, is_desk(n))
+            if code is not None:
+                for ln in code:
+                    emit(ln)
             elif do == "goto":
                 if is_desk(n):
                     attach(n, title_of(a["url"]))
@@ -195,6 +320,12 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
             elif after and not is_desk(n) and after.split("#")[0] != cur[n].split("#")[0]:
                 emit(f"{v}.expect(url={_url_part(after, cur[n])!r})  # 기대한 화면으로 넘어갔는지")
                 cur[n] = after
+        if cond:
+            depth -= 1
+        if in_loop and g.loop_close(name):
+            in_loop, depth = False, 0
+            emit('values["줄_수"] = len(rows)', 1)
+            g.uses_values = True
     if not b.actions:
         todos.append("녹화된 조작이 없습니다")
     for n in specs:
@@ -204,12 +335,14 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
         todos.append("데스크톱 프로그램은 실행하는 PC에 같은 경로로 깔려 있어야 합니다. 다르면 main.py 위쪽의 _PATH 값을 고쳐 주세요")
     if title_changed:
         todos.append("창 제목이 main.py의 title_re에 들어갑니다. 사용자 이름, 문서 이름처럼 매번 달라지거나 남기면 안 되는 글자는 지워 주세요")
+    depth = 0
     emit("", 1)
-    emit('return {"status": "done"}', 1)
+    emit('return {"status": "done", **values}' if g.uses_values else 'return {"status": "done"}', 1)
 
     kinds = [k for k, has in (("사이트", any(n in webs for n in used)), ("데스크톱 프로그램", any(n in desks for n in used))) if has]
     mods = ", ".join(sorted({"step", "task"} | ({"web"} if any(n in webs for n in used) else set())
-                            | ({"desktop"} if any(n in desks for n in used) else set())))
+                            | ({"desktop"} if any(n in desks for n in used) else set())
+                            | ({"data"} if g.uses_data else set())))
     head = [f'"""{task_name}: {"화면 시연 녹화로" if mode == "record" else "말로 지시하며 한 단계씩 실행해서"} 만든 과제 (a360studio {__version__}).',
             "",
             f"대상: {', '.join(used) or '(없음)'}  ({' + '.join(kinds) or '없음'})",
@@ -233,7 +366,17 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
         head.append(f"{const[n]} = {t['url']!r}" if t["kind"] == "web" else f"{const[n]} = {_path_literal(t['path'])}")
     head += ["", "", "@task", "def run(ctx, inputs):",
              '    selectors = FileSelectorProvider(Path(__file__).with_name("selectors.json"))']
+    if g.uses_values:
+        head.append("    values = {}  # 화면에서 읽은 값, 내려받은 파일 경로. 결과로도 돌려준다")
     return "\n".join(head + lines) + "\n", inputs, todos
+
+
+def _step_line(num: int, name: str, in_loop: bool) -> str:
+    """with step("3. 이름"): 줄. 반복 안이면 몇 번째 줄인지 이름에 넣는다 (어느 줄에서 멈췄는지 보이게)."""
+    if not in_loop:
+        return f"with step({f'{num}. {name}'!r}):"
+    safe = f"{num}. {name}".replace("{", "{{").replace("}", "}}")
+    return "with step(f" + repr(safe + " (줄 {n})") + "):"
 
 
 def _path_literal(path: str) -> str:
@@ -241,20 +384,27 @@ def _path_literal(path: str) -> str:
     return 'r"' + path + '"' if '"' not in path and not path.endswith("\\") else repr(path)
 
 
-def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any]] | None = None
-           ) -> tuple[str, dict[str, Any], list[str]]:
-    """main.py 본문, 입력 예시(inputs), 사람이 확인할 것 목록."""
+def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any]] | None = None,
+           plan: dict[str, Any] | None = None) -> tuple[str, dict[str, Any], list[str]]:
+    """main.py 본문, 입력 예시(inputs), 사람이 확인할 것 목록.
+
+    plan: 사람이 정한 것 {"loop": {"from": 단계, "to": 단계, "input": 입력 이름, "sample": 파일 경로},
+                         "conds": {단계: {"when": "exists" | "missing", "key": 셀렉터 키}}}
+    """
     if use_multi(targets):
-        return render_multi(b, mode=mode, task_name=task_name, targets=targets or [])
+        return render_multi(b, mode=mode, task_name=task_name, targets=targets or [], plan=plan)
     sys_name = next(iter(b.selectors), "SYSTEM.x.y").split(".")[0] if b.selectors else "SYSTEM"
     lines: list[str] = []
-    todos: list[str] = list(dict.fromkeys(b.warnings))
-    inputs: dict[str, Any] = {}
-    used_names: dict[str, int] = {}
+    g = _Gen(plan)
+    todos = g.todos
+    todos += list(dict.fromkeys(b.warnings))
+    inputs = g.inputs
     uses_secret = any(a.get("secret") for a in b.actions)
+    depth = 0
+    in_loop = False
 
     def emit(s: str = "", d: int = 2) -> None:
-        lines.append("    " * d + s if s else "")
+        lines.append("    " * (d + depth) + s if s else "")
 
     groups: list[tuple[str, list[dict[str, Any]]]] = []
     cur_url = b.start_url or ""
@@ -273,27 +423,22 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
     cur_url = b.start_url or ""
     for n, (name, acts) in enumerate(groups, 1):
         emit("", 1)
-        emit(f"with step({f'{n}. {name}'!r}):", 1)
+        opening = g.loop_open(name)
+        if opening:
+            for ln in opening:
+                emit(ln, 1)
+            in_loop, depth = True, 1
+        cond = g.cond(name, lambda key: "page")
+        if cond:
+            emit(cond, 1)
+            depth += 1
+        emit(_step_line(n, name, in_loop), 1)
         for a in acts:
             do, key = a["do"], a.get("key")
-            if a.get("frame_url"):
-                emit(f"# TODO(studio): 이 요소는 iframe({a['frame_url']}) 안에 있다. a360kit Page는 아직 iframe을 직접 다루지 않는다")
-                todos.append(f"iframe 안 요소: {key}")
-            if do == "click":
-                emit(f"page.click({key!r}{', critical=True' if a.get('critical') else ''})")
-            elif do == "fill":
-                if a.get("secret"):
-                    emit(f"page.fill({key!r}, ctx.secret({sys_name!r}).{a['secret']})")
-                else:
-                    nm = _input_name(key, used_names)
-                    inputs[nm] = a.get("value") or ""
-                    emit(f"page.fill({key!r}, inputs[{nm!r}])")
-            elif do == "select":
-                nm = _input_name(key, used_names)
-                inputs[nm] = a.get("label") or a.get("value") or ""
-                emit(f"page.locate({key!r}).select_option(label=inputs[{nm!r}])")
-            elif do == "press":
-                emit(f"page.locate({key!r}).press({a.get('value', 'Enter')!r})")
+            code = g.lines(a, "page", sys_name)
+            if code is not None:
+                for ln in code:
+                    emit(ln)
             elif do == "goto":
                 emit(f"page.goto({a['url']!r})")
                 emit(f"page.expect(url={_url_part(a['url'], cur_url)!r})")
@@ -311,10 +456,17 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
             if a.get("url_after") and a["url_after"].split("#")[0] != cur_url.split("#")[0]:
                 emit(f"page.expect(url={_url_part(a['url_after'], cur_url)!r})  # 기대한 화면으로 넘어갔는지")
                 cur_url = a["url_after"]
+        if cond:
+            depth -= 1
+        if in_loop and g.loop_close(name):
+            in_loop, depth = False, 0
+            emit('values["줄_수"] = len(rows)', 1)
+            g.uses_values = True
     if not b.actions:
         todos.append("녹화된 조작이 없습니다")
+    depth = 0
     emit("", 1)
-    emit('return {"status": "done"}', 1)
+    emit('return {"status": "done", **values}' if g.uses_values else 'return {"status": "done"}', 1)
 
     head = [f'"""{task_name}: {"화면 시연 녹화로" if mode == "record" else "말로 지시하며 한 단계씩 실행해서"} 만든 과제 (a360studio {__version__}).',
             "",
@@ -326,7 +478,7 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
             '"""',
             "from pathlib import Path",
             "",
-            "from a360kit import step, task, web",
+            "from a360kit import data, step, task, web" if g.uses_data else "from a360kit import step, task, web",
             "from a360kit.selectors import FileSelectorProvider",
             "",
             f"START_URL = {(b.start_url or 'about:blank')!r}",
@@ -335,12 +487,15 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
             "@task",
             "def run(ctx, inputs):",
             '    selectors = FileSelectorProvider(Path(__file__).with_name("selectors.json"))']
+    if g.uses_values:
+        head.append("    values = {}  # 화면에서 읽은 값, 내려받은 파일 경로. 결과로도 돌려준다")
     return "\n".join(head + lines) + "\n", inputs, todos
 
 
 def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: str | None = None,
                template: Path | None = None, events: list[dict[str, Any]] | None = None,
-               targets: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+               targets: list[dict[str, Any]] | None = None, plan: dict[str, Any] | None = None,
+               edits: dict[str, Any] | None = None) -> dict[str, Any]:
     out_dir = Path(out_dir)
     task_name = task_name or out_dir.name
     tpl = Path(template) if template else TEMPLATE_DIR
@@ -353,7 +508,10 @@ def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: st
                 shutil.copytree(item, out_dir / item.name, ignore=shutil.ignore_patterns("__pycache__"))
             else:
                 shutil.copy2(item, out_dir / item.name)
-    src, inputs, todos = render(b, mode=mode, task_name=task_name, targets=targets)
+    from .author import sync_hosts
+
+    sync_hosts(out_dir)
+    src, inputs, todos = render(b, mode=mode, task_name=task_name, targets=targets, plan=plan)
     main = out_dir / "main.py"
     if main.exists() and main.read_text(encoding="utf-8") != src:
         # 다시 만들면 main.py를 덮어쓴다. LLM이 쓴 코드나 사람이 고친 코드가 사라지지 않게 이전 것을 남긴다
@@ -380,10 +538,19 @@ def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: st
     (out_dir / "input.sample.json").write_text(json.dumps(sample, ensure_ascii=False, indent=2), encoding="utf-8")
     if events is not None:
         # 입력값(로그인 ID 포함)은 남기지 않는다. 예시 값은 input.sample.json에만 있다
+        from .recording import read_facts
+
         safe = [{k: v for k, v in ev.items() if not (k == "value" and ev.get("kind") == "input")} for ev in events]
+        safe = [dict(ev, el=read_facts(ev.get("el") or {})) if ev.get("kind") == "read" else ev for ev in safe]  # 읽은 값도 남기지 않는다
         rec: dict[str, Any] = {"mode": mode, "events": safe}
         if targets:
             rec["targets"] = targets
+        if plan:
+            rec["plan"] = plan
+        if edits:
+            # 고정값은 사람이 코드에 적기로 한 값이라 남긴다. 그 밖의 넣은 값은 남기지 않는다
+            rec["edits"] = edits
+        rec["task_name"] = task_name
         (out_dir / "recording.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2),
                                                 encoding="utf-8")
     return {"dir": str(out_dir), "actions": len(b.actions), "selectors": len(b.selectors), "inputs": list(inputs),

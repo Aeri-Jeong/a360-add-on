@@ -270,7 +270,7 @@ def test_guide_switching_targets_then_draft_and_repair(eng, sites, tmp_path, mon
         eng.submit("confirm", {"ok": True, "name": "전표 저장"}); eng.wait_idle()
     assert eng.fake.apps["ACC"].saved == [{"cboType": "수입", "금액": "700"}]
     st = eng.snapshot()
-    assert [s["name"] for s in st["steps"]] == ["회계 로그인", "쇼핑몰 로그인", "전표 저장", "전표 저장", "전표 저장"]
+    assert [s["name"] for s in st["steps"]] == ["회계 로그인", "쇼핑몰 로그인", "전표 저장"]
     assert st["steps"][1]["actions"][0].startswith("[SHOP] 입력")
     eng.submit("save")
     st = eng.wait_idle()

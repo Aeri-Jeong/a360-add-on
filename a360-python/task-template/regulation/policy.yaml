@@ -10,8 +10,10 @@ forbidden_calls:            # 호출 금지 함수
   calls: [eval, exec, os.system, os.popen, subprocess.getoutput, subprocess.getstatusoutput]
   shell_true_forbidden: true   # subprocess.*(shell=True) 금지
 
-allowed_hosts:              # 코드 안 URL은 이 도메인(하위 도메인 포함)만 허용
+allowed_hosts:              # 코드 안 URL은 이 목록의 주소만 허용
   severity: block
+  # 표기: aeri.net (그 도메인과 하위 도메인 전부) / "*.aeri.net" (하위 도메인 전부) / "erp-*.aeri.net" / "10.20.*.*"
+  # 같은 폴더의 allowed_hosts.txt (한 줄에 하나)에 적은 주소도 같이 허용한다. A360 스튜디오의 '허용 주소' 설정이 그 파일을 쓴다
   hosts: [example.internal, localhost, 127.0.0.1]
 
 hardcoded_secrets:          # 비밀번호, 토큰 하드코딩 금지 (ctx.secret() 사용)

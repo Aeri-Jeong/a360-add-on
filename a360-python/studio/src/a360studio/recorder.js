@@ -63,8 +63,28 @@
   const cache = new WeakMap();
   const factsOf = (el) => { if (!cache.has(el)) cache.set(el, describe(el)); return cache.get(el); };
 
+  // Alt를 누른 채 클릭: 누르는 대신 '이 값을 읽기'로 기록한다 (금액, 문서 번호 등). 화면에는 클릭이 전달되지 않는다
+  const flash = (el) => {
+    try {
+      const old = el.style.outline;
+      el.style.outline = '3px solid #2f6fed';
+      setTimeout(() => { el.style.outline = old; }, 900);
+    } catch (e) { }
+  };
+  for (const type of ['mousedown', 'mouseup']) {
+    document.addEventListener(type, (e) => { if (e.isTrusted && e.altKey) { e.preventDefault(); e.stopPropagation(); } }, true);
+  }
+
   document.addEventListener('click', (e) => {
     if (!e.isTrusted) return;  // 화면 스크립트가 만든 가짜 클릭은 기록하지 않는다
+    if (e.altKey) {
+      e.preventDefault(); e.stopPropagation();
+      const t = e.target;
+      if (!t || t === document.body || t === document.documentElement) return;
+      flash(t);
+      send({ kind: 'read', el: describe(t), what: e.shiftKey ? 'table' : 'text' });  // Alt+Shift: 표 전체
+      return;
+    }
     const el = pick(e.target);
     if (!el || el === document.body || el === document.documentElement) return;
     send({ kind: 'click', el: describe(el) });
@@ -80,6 +100,10 @@
 
   document.addEventListener('change', (e) => {
     const el = e.target;
+    if (el && el.tagName === 'INPUT' && el.type === 'file') {  // 파일 고르기: 파일 이름만 남긴다 (경로와 내용은 안 읽는다)
+      send({ kind: 'upload', el: describe(el), files: Array.from(el.files || []).map((f) => f.name) });
+      return;
+    }
     if (!el || el.tagName !== 'SELECT') return;
     const opt = el.options[el.selectedIndex];
     send({ kind: 'select', el: describe(el), value: el.value, label: opt ? opt.text.trim() : '' });

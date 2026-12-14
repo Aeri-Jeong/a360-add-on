@@ -26,6 +26,7 @@ class SelectorEntry:
     key: str
     candidates: list[dict[str, str]]
     fingerprint: dict[str, Any] = field(default_factory=dict)
+    frame: str = ""  # 요소가 iframe 안에 있으면 그 iframe 주소의 일부 (예: /popup/search). 비어 있으면 화면 본문
 
 
 class SelectorProvider(Protocol):
@@ -41,7 +42,8 @@ class FileSelectorProvider:
         if key not in self._data:
             raise KeyError(f"셀렉터 저장소에 '{key}'가 없습니다 ({self.path})")
         item = self._data[key]
-        return SelectorEntry(key=key, candidates=item.get("candidates", []), fingerprint=item.get("fingerprint", {}))
+        return SelectorEntry(key=key, candidates=item.get("candidates", []), fingerprint=item.get("fingerprint", {}),
+                             frame=item.get("frame", ""))
 
 
 class ApiSelectorProvider:
@@ -103,7 +105,8 @@ class ApiSelectorProvider:
             if item is None:
                 raise RuntimeError(f"셀렉터 조회 API에 연결할 수 없고 캐시에도 '{key}'가 없습니다: {e}") from None
             self.used_stale.append(key)
-        entry = SelectorEntry(key=key, candidates=item.get("candidates", []), fingerprint=item.get("fingerprint", {}))
+        entry = SelectorEntry(key=key, candidates=item.get("candidates", []), fingerprint=item.get("fingerprint", {}),
+                              frame=item.get("frame", ""))
         self._mem[key] = entry
         return entry
 
