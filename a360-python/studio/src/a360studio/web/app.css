@@ -206,8 +206,10 @@ pre.code.small { min-height: 0; }
 
 /* 진행 순서 */
 .flow { display: flex; gap: 6px; align-items: center; height: 38px; padding: 0 18px; background: #fbfbfd; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); overflow: hidden; white-space: nowrap; }
-.flow span { display: inline-flex; align-items: center; gap: 6px; padding-right: 14px; }
-.flow span + span::before { content: "›"; margin-right: 10px; color: #b6bcc9; }
+.flow button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px 4px 0; margin-right: 6px; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; border-radius: 6px; }
+.flow button:disabled { cursor: default; opacity: 1; }
+.flow button:not(:disabled):hover { color: #1c2333; text-decoration: underline; }
+.flow button + button::before { content: "›"; margin-right: 10px; color: #b6bcc9; }
 .flow i { font-style: normal; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #e6e9f1; color: #556; font-size: 12px; font-weight: 600; }
 .flow small { color: #99a; }
 .flow .on { color: #1c2333; font-weight: 600; }
@@ -226,3 +228,16 @@ pre.code.small { min-height: 0; }
 .files-note { margin: 12px 0 4px; }
 .stepq .q.acts ul { margin: 0 0 6px; padding-left: 18px; color: var(--muted); }
 #btnBackWork, #btnResume { width: 100%; }
+
+/* 결과 화면의 단계 (3 설정, 4 시험, 5 완성) */
+#viewResult [data-st][hidden] { display: none !important; }
+#viewResult [data-st] { display: flex; flex-direction: column; gap: 12px; }
+#viewResult [data-st] > * { flex-shrink: 0; }
+.stage-nav { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0 24px; }
+.stage-nav .primary { margin-left: auto; padding: 10px 22px; font-size: 15px; }
+.stepq .vals { margin-top: 6px; }
+.stepq .q > b + button { margin-left: 8px; }
+label.ins select { width: 100%; }
+label.ins[hidden] { display: none; }
+#cardLoopFile label { margin-top: 6px; }
+.stage-nav { position: sticky; bottom: 0; z-index: 2; background: var(--bg); border-top: 1px solid var(--line); padding: 10px 0 12px; margin-top: 4px; }

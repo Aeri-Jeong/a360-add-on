@@ -119,8 +119,10 @@ def test_guide_in_app(app, ui, shop_url, tmp_path):
     # 코드 만들기 -> 결과 화면 -> 시험 실행
     page.click("#btnSave")
     page.wait_for_selector("#viewResult:not([hidden])")
-    code = page.inner_text("#fileView")
+    code = page.text_content("#fileView")
     assert "with step('2. 가격 높은 순 정렬')" in code and "secret_sauce" not in code and "Add_to_cart" not in code
+    page.click("#btnToTest")  # 3. 단계별 설정 -> 4. 시험 실행
+    page.wait_for_selector("#btnTest", state="visible")
     page.fill("#testSecrets input[data-f=user]", "standard_user")
     page.fill("#testSecrets input[data-f=password]", "secret_sauce")
     page.click("#btnTest")
@@ -157,7 +159,7 @@ def test_record_in_app(app, ui, shop_url, tmp_path):
     assert "(비밀번호)" in page.inner_text("#stepList")
     page.click("#btnRecDone")
     page.wait_for_selector("#viewResult:not([hidden])")
-    assert "ctx.secret('SHOP').password" in page.inner_text("#fileView")
+    assert "ctx.secret('SHOP').password" in page.text_content("#fileView")
     assert (tmp_path / "rec" / "pyrunner_run.py").exists()
 
 

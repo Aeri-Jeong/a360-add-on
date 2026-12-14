@@ -52,8 +52,27 @@
   }
 
   // ---- 그리기 --------------------------------------------------------------------
+  let stage = 3;  // 결과 화면 안의 단계: 3 단계별 설정, 4 시험 실행과 고치기, 5 완성
+  function showStage() {
+    document.querySelectorAll("#viewResult [data-st]").forEach((el) => { el.hidden = Number(el.dataset.st) !== stage; });
+    if (stage === 5 && S.result) {
+      const t = S.test, ok = t && !t.running && (t.ok || t.stopped);
+      $("doneBox").innerHTML = ok
+        ? (t.stopped ? "<b>제출 직전까지 시험에 성공한 과제입니다.</b> 되돌릴 수 없는 버튼은 아직 실제로 눌러 보지 않았습니다. 아래 폴더를 A360에서 돌리면 됩니다."
+                     : "<b>시험 실행에 성공한 과제입니다.</b> 아래 폴더를 A360에서 돌리면 됩니다.")
+        : "<b>아직 시험 실행에 성공하지 않았습니다.</b> 4. 시험 실행으로 돌아가 먼저 돌려 보는 것이 좋습니다.";
+    }
+  }
+  async function goStage(n) {
+    if (!S.result) return;
+    if (n >= 4 && S.result.dirty) await cmd("save");  // 설정을 바꿨으면 코드에 먼저 넣는다
+    stage = n;
+    show("result");
+    document.querySelector("#viewResult .col").scrollTop = 0;
+  }
   function show(v) {
     view = v;
+    showStage();
     for (const id of ["viewHome", "viewWork", "viewResult"]) $(id).hidden = id !== "view" + v[0].toUpperCase() + v.slice(1);
     renderFlow();
   }
@@ -73,6 +92,7 @@
     if (S.proposal) $("btnApply").disabled = $("btnApplyOnly").disabled = (S.proposal.errors || []).length > 0 || !!S.busy;
     if (!p) { show("home"); return; }
     if (S.result && (wantResult || !prev.result || prev.result.dir !== S.result.dir || prev.result.files?.["main.py"] !== S.result.files?.["main.py"])) {
+      if (!prev.result || prev.result.dir !== S.result.dir) stage = 3;
       wantResult = false;
       renderResult(); show("result");
     } else if (view === "home") {
@@ -88,15 +108,23 @@
     renderFlow();
   }
 
-  // 위쪽 진행 순서: 지금 어디에 있는지
+  // 위쪽 진행 순서: 지금 어디에 있는지. 눌러서 그 단계로 갈 수 있다
   function renderFlow() {
-    let at = 1;
-    if (typeof S !== "undefined" && S && S.project) at = view === "result" ? (S.test && !S.test.running && (S.test.ok || S.test.stopped) ? 5 : S.test ? 4 : 3) : 2;
+    const has = typeof S !== "undefined" && S && S.project;
+    const at = !has ? 1 : view === "result" ? stage : 2;
     document.querySelectorAll("#flow [data-flow]").forEach((el) => {
       const n = Number(el.dataset.flow);
       el.className = n < at ? "done" : n === at ? "on" : "";
+      el.disabled = !!(has && S.busy) || (n === 1) || (n === 2 && !has) || (n >= 3 && !(has && S.result));
     });
+    if (view === "result") showStage();
   }
+  $("flow").addEventListener("click", (ev) => {
+    const b = ev.target.closest("button[data-flow]");
+    if (!b || b.disabled) return;
+    const n = Number(b.dataset.flow);
+    if (n === 2) show("work"); else if (n >= 3) goStage(n);
+  });
 
   let autoEls = "";
   function renderWork() {
@@ -127,6 +155,15 @@
     $("cardPaste").hidden = S.phase !== "paste" || !S.paste || !!S.paste.purpose;
     if (S.phase === "planned" && S.plan) renderPlan();
     if (S.phase === "executed" && S.pending && document.activeElement !== $("stepName")) $("stepName").value = S.pending.name;
+    if (S.phase === "executed" || S.phase === "manual") {
+      const names = (S.steps || []).map((st) => st.name);
+      const opts = `<option value="">맨 끝에 (보통)</option>` + names.map((n, i) => `<option value="s:${esc(n)}">${i + 1}. ${esc(n)} 뒤에</option>`).join("")
+        + (names.length ? `<option value="@first">맨 앞에</option>` : "");
+      for (const id of ["insertAt", "insertAt2"]) {
+        if ($(id).dataset.key !== opts) { $(id).dataset.key = opts; $(id).innerHTML = opts; }
+        $(id).closest("label").hidden = names.length < 2;
+      }
+    }
     if (S.phase === "executed") $("didList").innerHTML = ((S.pending && S.pending.did) || []).map((d) => `<li>${esc(d)}</li>`).join("");
     // 직접 고르기 목록은 말로 지시하기에서만 쓴다. 화면이 바뀔 때마다 알아서 다시 불러온다
     $("elBox").hidden = rec || !live;
@@ -232,9 +269,10 @@
       <label>${esc(s)} 시험 비밀번호<input data-sec="${esc(s)}" data-f="password" type="password" autocomplete="off"></label>`).join("");
     $("sysName").textContent = (r.secrets || [])[0] || (S.project.system || "시스템 이름");
     $("cardRebuild").hidden = !r.dirty;
-    renderValues();
     renderPlanEdit();
+    renderValues();
     renderTestInputs();
+    showStage();
     if (document.activeElement !== $("taskDesc") && !$("taskDesc").value) $("taskDesc").value = S.description || "";
     renderTest();
     renderProposal();
@@ -275,11 +313,9 @@
     const key = JSON.stringify([r.actions, r.vars, cols]);
     if (key === valuesKey) return;
     valuesKey = key;
-    const rows = (r.actions || []).filter((a) => ["fill", "select", "upload", "read", "click"].includes(a.do));
-    let group = null;
-    $("valueRows").innerHTML = rows.map((a) => {
-      let head = "";
-      if (a.group !== group) { group = a.group; head = `<div class="vgroup">${esc(group)}</div>`; }
+    const rows = r.actions || [];
+    const byGroup = {};
+    rows.forEach((a) => {
       let ctl = "", sub = "";
       if (a.do === "click") {
         ctl = `<label class="check-line"><input type="checkbox" data-crit="${esc(a.id)}" ${a.critical ? "checked" : ""}> 되돌릴 수 없는 버튼 <small>시험 실행 때 누르기 직전에 멈춥니다</small></label>`;
@@ -296,7 +332,7 @@
               : mt === "fixed" ? `<input data-mval value="${esc(ms.value ?? "")}" placeholder="찾을 값">`
               : `<input data-mname value="${esc(ms.name || "")}" placeholder="${mt === "input" ? "입력 이름 (비우면 match_value)" : "이름"}">`}</span></div>`;
         }
-      } else {
+      } else if (["fill", "select", "upload"].includes(a.do)) {
         const t = (a.src && a.src.type) || "input";
         const opts = Object.keys(SRC_LABEL).filter((k) => a.do !== "upload" || k !== "secret")
           .map((k) => `<option value="${k}" ${k === t ? "selected" : ""}>${SRC_LABEL[k]}</option>`).join("");
@@ -305,12 +341,13 @@
         else if (t === "var") extra = `<select data-srcname="${esc(a.id)}"><option value="">(읽은 값 고르기)</option>${(r.vars || []).map((v) => `<option ${v === a.src.name ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>`;
         else if (t === "row") extra = cols.length
           ? `<select data-srcname="${esc(a.id)}"><option value="">(열 고르기)</option>${cols.map((v) => `<option ${v === a.src.name ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>`
-          : `<input data-srcname="${esc(a.id)}" value="${esc(a.src.name || "")}" placeholder="열 제목 (아래 '반복과 조건'에서 제목 줄을 읽으면 고를 수 있습니다)">`;
+          : `<input data-srcname="${esc(a.id)}" value="${esc(a.src.name || "")}" placeholder="열 제목 (아래에서 엑셀 파일의 제목 줄을 읽으면 고를 수 있습니다)">`;
         else if (t === "input") extra = `<input data-srcname="${esc(a.id)}" value="${esc(a.src.name || "")}" placeholder="bot이 넘겨줄 값의 이름 (영어, 비우면 자동)" pattern="[A-Za-z_][A-Za-z0-9_]*" title="A360 bot이 이 이름으로 값을 넘겨줍니다 (영어)">`;
         ctl = `<select data-src="${esc(a.id)}">${opts}</select>${extra}`;
       }
-      return `${head}<div class="vrow" data-id="${esc(a.id)}"><span class="vt" title="${esc(a.id)}">${esc(a.text)}</span><span class="vc">${ctl}</span></div>${sub}`;
-    }).join("") || `<p class="muted">정할 값이 없습니다.</p>`;
+      (byGroup[a.group] = byGroup[a.group] || []).push(`<div class="vrow" data-id="${esc(a.id)}"><span class="vt" title="${esc(a.text)}">${esc(a.text)}</span><span class="vc">${ctl}</span></div>${sub}`);
+    });
+    document.querySelectorAll("#stepRules [data-vals]").forEach((box) => { box.innerHTML = (byGroup[box.dataset.vals] || []).join("") || `<p class="muted small">이 단계에는 조작이 없습니다.</p>`; });
   }
   function sendSrc(id) {
     const row = [...document.querySelectorAll("#valueRows .vrow")].find((x) => x.dataset.id === id);
@@ -331,6 +368,7 @@
   }
   $("valueRows").addEventListener("change", (ev) => {
     const t = ev.target;
+    if (!t.closest(".vrow")) return;  // 조건, 반복, 실패 처리 칸은 아래에서 따로 받는다
     if (t.dataset.crit) cmd("set_edit", { id: t.dataset.crit, critical: t.checked });
     else if (t.dataset.var) cmd("set_edit", { id: t.dataset.var, var: t.value.trim() });
     else if (t.dataset.what) {
@@ -372,9 +410,10 @@
     if (key === planEditKey) return;
     planEditKey = key;
     if (document.activeElement !== $("loopPath")) $("loopPath").value = (S.excel && S.excel.path) || lp.sample || $("loopPath").value || "";
-    $("loopCols").textContent = S.excel ? (S.excel.error ? "읽지 못했습니다: " + S.excel.error : "열: " + (S.excel.columns || []).join(", ")) : "";
+    $("loopCols").textContent = S.excel ? (S.excel.error ? "읽지 못했습니다: " + S.excel.error
+      : (S.excel.file ? `지금 맞는 가장 최근 파일: ${S.excel.file} · ` : "") + "열: " + (S.excel.columns || []).join(", ")) : "";
     const groups = r.groups || [], conds = plan.conds || {}, errs = plan.errors || {}, [li, lj] = loopRange(r);
-    const open = new Set([...document.querySelectorAll("#stepRules details[open]")].map((d) => d.dataset.group));
+    const closed = new Set([...document.querySelectorAll("#stepRules details:not([open])")].map((d) => d.dataset.group));
     const keyOpts = [["", "(요소 고르기)"]].concat((r.keys || []).map((k) => [k.key, `${k.text} · ${k.key}`]));
     const varOpts = [["", "(읽은 값 고르기)"]].concat((r.vars || []).map((v) => [v, v]));
     $("stepRules").innerHTML = groups.map((g, i) => {
@@ -387,10 +426,10 @@
       else loopQ = sel("data-loop", [["", "한 번만"], ["rows", "여러 건을 하나씩 (엑셀 줄마다)"]], i === li ? "rows" : "") +
         `<span data-loopbox ${i === li ? "" : "hidden"}>이 단계부터 ${sel("data-loopto", groups.slice(i).map((x) => [x, x]), lp.to || lp.from)} 까지 묶어서, 한 번에 최대
          <input data-loopmax type="number" min="0" max="100000" value="${esc(i === li ? lp.max || "" : "")}" placeholder="전부"> 건</span>`;
-      return `<details class="stepq" data-group="${esc(g)}" ${open.has(g) ? "open" : ""}>
+      return `<details class="stepq" data-group="${esc(g)}" ${closed.has(g) ? "" : "open"}>
         <summary><b>${i + 1}. ${esc(g)}</b> <small>${esc(ruleSummary(r, g, i))}</small></summary>
-        <div class="q acts"><ul>${(r.actions || []).filter((a) => a.group === g).map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>
-          <button type="button" class="ghost xs" data-rename="${esc(g)}">단계 이름 바꾸기</button></div>
+        <div class="q"><b>이 단계에서 하는 일과 넣는 값</b> <button type="button" class="ghost xs" data-rename="${esc(g)}">단계 이름 바꾸기</button>
+          <div class="vals" data-vals="${esc(g)}"></div></div>
         <div class="q"><b>언제 진행하나요?</b><div class="qa">
           ${sel("data-when", [["", "항상"], ["value", "읽은 값이 조건에 맞을 때만"], ["exists", "이 요소가 보일 때만"], ["missing", "이 요소가 안 보일 때만"]], c.when)}
           <span data-keybox ${c.when === "exists" || c.when === "missing" ? "" : "hidden"}>${sel("data-key", keyOpts, c.key)}</span>
@@ -403,6 +442,7 @@
           ${crit && e.retries ? `<span class="warn-line">이 단계에는 되돌릴 수 없는 버튼이 있습니다. 다시 시도하면 같은 제출이 두 번 될 수 있습니다.</span>` : ""}</div></div>
       </details>`;
     }).join("") || `<p class="muted">단계가 없습니다.</p>`;
+    valuesKey = "";  // 단계 칸을 새로 그렸으니 그 안의 값 줄도 다시 채운다
   }
   $("btnHeaders").onclick = () => cmd("excel_headers", { path: $("loopPath").value });
   $("stepRules").addEventListener("click", (ev) => {
@@ -413,7 +453,7 @@
   });
   $("stepRules").addEventListener("change", (ev) => {
     const box = ev.target.closest("details.stepq");
-    if (!box) return;
+    if (!box || ev.target.closest(".vrow")) return;  // 값 정하기 줄은 위에서 따로 받는다
     const g = box.dataset.group, q = (s) => box.querySelector(s), plan = S.result.plan || {};
     const t = ev.target;
     if (t.matches("[data-loop],[data-loopto],[data-loopmax]")) {
@@ -422,6 +462,7 @@
       if (!path) {
         q("[data-loop]").value = "";
         $("loopPath").focus();
+        $("loopPath").scrollIntoView({ block: "center" });
         return toast("먼저 아래 '반복에 쓸 엑셀 또는 CSV 파일'에 파일 경로를 넣어 주세요", "error");
       }
       q("[data-loopbox]").hidden = false;
@@ -558,10 +599,11 @@
     cmd("run_plan", { values });
   };
   $("btnCancelPlan").onclick = () => { planKey = ""; cmd("cancel_plan"); };
-  $("btnYes").onclick = () => cmd("confirm", { ok: true, name: $("stepName").value });
+  const insertAfter = (id) => { const v = $(id).value; return v === "@first" ? { after: "" } : v.startsWith("s:") ? { after: v.slice(2) } : {}; };
+  $("btnYes").onclick = () => cmd("confirm", Object.assign({ ok: true, name: $("stepName").value }, insertAfter("insertAt")));
   $("btnNo").onclick = () => cmd("confirm", { ok: false });
   $("btnManual").onclick = () => cmd("manual");
-  $("btnManualYes").onclick = () => cmd("confirm", { ok: true, name: $("manualName").value });
+  $("btnManualYes").onclick = () => cmd("confirm", Object.assign({ ok: true, name: $("manualName").value }, insertAfter("insertAt2")));
   $("btnManualNo").onclick = () => cmd("confirm", { ok: false });
   $("btnCopyQ").onclick = async () => {
     try { await navigator.clipboard.writeText($("pasteQ").value); toast("질문을 복사했습니다"); }
@@ -642,6 +684,8 @@
   $("btnPasteCancel2").onclick = () => cmd("cancel_plan");
   $("btnFolder").onclick = () => api("/api/open_folder", {}).catch((e) => toast(e.message, "error"));
   $("btnBackWork").onclick = () => show("work");
+  $("btnToTest").onclick = () => goStage(4);
+  $("viewResult").addEventListener("click", (ev) => { const b = ev.target.closest("button[data-go]"); if (b) goStage(Number(b.dataset.go)); });
 
   // ---- 허용 주소 ------------------------------------------------------------------
   $("btnHosts").onclick = async () => {

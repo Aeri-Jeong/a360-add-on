@@ -310,7 +310,9 @@ class Page:
         """파일 선택 칸(input type=file)에 파일을 넣는다. 파일 고르기 창을 띄우지 않는다."""
         import time as _t
 
-        files = [str(p) for p in path] if isinstance(path, (list, tuple)) else str(path)
+        from .data import latest  # 파일 이름에 *가 있으면 이름이 맞는 가장 최근 파일
+
+        files = [str(latest(p)) for p in path] if isinstance(path, (list, tuple)) else str(latest(path))
         for f in ([files] if isinstance(files, str) else files):
             if not Path(f).is_file():
                 raise FileNotFoundError(f"올릴 파일이 없습니다: {f}")

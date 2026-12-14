@@ -274,13 +274,7 @@ class Workshop:
         if not 0 <= j < len(names):
             return "더 옮길 곳이 없습니다."
         names[i], names[j] = names[j], names[i]
-        order = {n: k for k, n in enumerate(names)}
-        evs = self.s.events
-        stepped = [ev for ev in evs if ev.get("step") in order and not ev.get("discard")]
-        rest = [ev for ev in evs if not (ev.get("step") in order and not ev.get("discard"))]
-        stepped.sort(key=lambda ev: order[ev["step"]])  # 같은 단계 안의 순서는 그대로 (안정 정렬)
-        evs[:] = rest + stepped
-        self.mark = len(evs)
+        self._reorder(names)
         return f"단계 '{name}'을(를) {'아래' if delta > 0 else '위'}로 옮겼습니다."
 
     @property
@@ -474,7 +468,17 @@ class Workshop:
         self.pending = {"name": "직접 조작", "expects": [], "before_url": self._loc(), "start": self.mark, "manual": True,
                         "target": getattr(self.s, "active", None)}
 
-    def confirm(self, ok: bool, name: str | None = None) -> str:
+    def _reorder(self, names: list[str]) -> None:
+        """단계 순서를 names대로 맞춘다. 기록에서 단계의 조작 묶음을 통째로 옮긴다 (같은 단계 안의 순서는 그대로)."""
+        order = {n: k for k, n in enumerate(names)}
+        evs = self.s.events
+        stepped = [ev for ev in evs if ev.get("step") in order and not ev.get("discard")]
+        rest = [ev for ev in evs if not (ev.get("step") in order and not ev.get("discard"))]
+        stepped.sort(key=lambda ev: order[ev["step"]])
+        evs[:] = rest + stepped
+        self.mark = len(evs)
+
+    def confirm(self, ok: bool, name: str | None = None, after: str | None = None) -> str:
         p = self.pending
         if p is None:
             return "확인할 단계가 없습니다."
@@ -487,15 +491,25 @@ class Workshop:
         if ok:
             for ev in p["expects"]:
                 self.s.events.append({"kind": "expect", "text": ev.get("text"), "target": p.get("target")})
-            taken = [st["name"] for st in self.steps]
-            taken = set(taken[:-1])  # 바로 앞 단계와 같은 이름이면 그 단계에 이어 붙인다
+            before = [st["name"] for st in self.steps]
+            # 넣을 자리: after가 단계 이름이면 그 단계 바로 뒤, "" 이면 맨 앞, None이면 맨 끝
+            middle = after is not None and (after == "" or after in before)
+            # 이어 붙일 수 있는 단계: 맨 끝에 넣을 때는 바로 앞 단계, 중간에 넣을 때는 그 자리의 앞 단계
+            joinable = (after if after else None) if middle else (before[-1] if before else None)
+            taken = set(before) - {joinable}
             base, k = name, 2
             while name in taken:  # 단계 이름은 서로 달라야 한다 (지우기, 옮기기, 반복 구간이 이름으로 가리킨다)
                 name, k = f"{base} ({k})", k + 1
             for ev in self.s.events[start:]:
                 ev.setdefault("step", name)
             self.mark = len(self.s.events)
-            return f"단계 {len(self.steps)} '{name}'을(를) 넣었습니다."
+            if middle:
+                names = [n for n in before if n != name] if name not in before else list(before)
+                if name not in before:
+                    names.insert(before.index(after) + 1 if after else 0, name)
+                self._reorder(names)
+            now = [st["name"] for st in self.steps]
+            return f"단계 {now.index(name) + 1 if name in now else len(now)} '{name}'을(를) 넣었습니다."
         self._rollback(start, p["before_url"])
         if self.is_desktop:
             return "이 단계는 넣지 않았습니다. 프로그램 화면은 자동으로 되돌리지 못하니, 필요하면 직접 되돌려 주세요."

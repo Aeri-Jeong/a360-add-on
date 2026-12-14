@@ -21,9 +21,39 @@ def _text(v: Any) -> str:
     return str(v).strip()
 
 
+def latest(path: str | Path) -> Path:
+    """파일 이름에 *나 ?가 있으면 그 폴더에서 이름이 맞는 파일 중 가장 최근에 바뀐 것을 고른다.
+
+        data.latest(r"C:\\자료\\거래처_*.xlsx")  ->  C:\\자료\\거래처_20261214.xlsx  (가장 최근 파일)
+
+    날짜가 붙어 날마다 이름이 달라지는 파일에 쓴다. 폴더 이름에는 *를 쓸 수 없다 (파일 이름에만).
+    *가 없으면 그 경로 그대로. 맞는 파일이 없으면 FileNotFoundError. 엑셀이 열어 둔 임시 파일(~$...)은 뺀다.
+    """
+    import fnmatch
+
+    text = str(path).strip().strip('"')
+    p = Path(text)
+    if not any(ch in p.name for ch in "*?"):
+        return p
+    folder = p.parent
+    if any(ch in str(folder) for ch in "*?"):
+        raise FileNotFoundError(f"폴더 이름에는 *를 쓸 수 없습니다 (파일 이름에만 씁니다): {text}")
+    if not folder.is_dir():
+        raise FileNotFoundError(f"폴더가 없습니다: {folder}")
+    pat = p.name.lower()
+    hits = [f for f in folder.iterdir()
+            if f.is_file() and not f.name.startswith("~$") and fnmatch.fnmatchcase(f.name.lower(), pat)]
+    if not hits:
+        raise FileNotFoundError(f"이름이 맞는 파일이 없습니다: {text}")
+    return max(hits, key=lambda f: (f.stat().st_mtime, f.name))
+
+
 def read_rows(path: str | Path, sheet: str | int | None = None) -> list[dict[str, str]]:
-    """첫 줄을 제목으로 보고, 나머지 줄을 {제목: 값} 사전의 목록으로 돌려준다. 값은 모두 글자. 빈 줄은 뺀다."""
-    p = Path(path)
+    """첫 줄을 제목으로 보고, 나머지 줄을 {제목: 값} 사전의 목록으로 돌려준다. 값은 모두 글자. 빈 줄은 뺀다.
+
+    파일 이름에 *가 있으면 이름이 맞는 가장 최근 파일을 읽는다 (latest 참고).
+    """
+    p = latest(path)
     if not p.is_file():
         raise FileNotFoundError(f"파일이 없습니다: {p}")
     if p.suffix.lower() in (".csv", ".txt"):
@@ -57,8 +87,8 @@ def read_rows(path: str | Path, sheet: str | int | None = None) -> list[dict[str
 
 
 def headers(path: str | Path, sheet: str | int | None = None) -> list[str]:
-    """제목 줄만 읽는다."""
-    p = Path(path)
+    """제목 줄만 읽는다. 파일 이름에 *가 있으면 이름이 맞는 가장 최근 파일."""
+    p = latest(path)
     if p.suffix.lower() not in (".csv", ".txt"):
         try:
             import openpyxl

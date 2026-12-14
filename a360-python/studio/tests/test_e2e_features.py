@@ -325,7 +325,6 @@ def test_values_plan_steps_and_hosts_in_app_screen(eng, site, tmp_path):
         page.goto(f"http://127.0.0.1:{srv.server_address[1]}/")
         page.wait_for_selector("#viewResult:not([hidden])")
         # 값 정하기: 금액 칸에 '화면에서 읽은 값'을 넣게 한다
-        page.click("#cardValues > summary")
         row = page.locator("#valueRows .vrow", has_text="금액 <-")
         row.locator("select[data-src]").select_option("var")
         page.wait_for_function("document.querySelector('#fileView') && !document.querySelector('#cardRebuild').hidden")
@@ -333,13 +332,11 @@ def test_values_plan_steps_and_hosts_in_app_screen(eng, site, tmp_path):
         # 저장 버튼은 '되돌릴 수 없는 버튼'으로 표시돼 있다
         assert page.locator("#valueRows .vrow", has_text="클릭").locator("input[type=checkbox]").is_checked()
         # 반복: 전표 입력 단계를 CSV 줄마다, 거래처는 엑셀 열
-        page.click("#cardPlanEdit > summary")
         page.fill("#loopPath", str(csv))
         page.click("#btnHeaders")
         page.wait_for_function("document.querySelector('#loopCols').textContent.includes('거래처')")
         # 단계를 누르면 세 가지 질문이 나온다: 언제 진행하나요 / 반복하나요 / 문제가 생기면
         box = page.locator("#stepRules details.stepq[data-group='전표 입력']")
-        box.locator("summary").click()
         box.locator("select[data-loop]").select_option("rows")
         page.wait_for_function("document.querySelector(\"#stepRules details[data-group='전표 입력'] summary\").textContent.includes('반복 시작')")
         box.locator("input[data-loopmax]").fill("50")
@@ -382,14 +379,16 @@ def test_values_plan_steps_and_hosts_in_app_screen(eng, site, tmp_path):
         page.screenshot(path=str(shots / "9_값정하기_반복.png"))
         page.click("#btnRebuild")
         page.wait_for_function("document.querySelector('#fileView').textContent.includes('for n, row in enumerate(rows, 1):')")
-        code = page.inner_text("#fileView")
+        code = page.text_content("#fileView")
         assert "page_acc.fill('ACC.form.vendor', row['거래처'])" in code and "page_acc.fill('ACC.form.amount', values['금액'])" in code
         # 시험 실행: 제출 직전에 멈춘다
+        page.click("#btnToTest")  # 3. 단계별 설정 -> 4. 시험 실행
+        page.wait_for_selector("#btnTest", state="visible")
         page.click("#btnTest")
         page.wait_for_function("document.querySelector('#testList').textContent.includes('제출 직전까지 성공')", timeout=120000)
         page.screenshot(path=str(shots / "10_시험_제출직전멈춤.png"))
         # 단계 화면: 이름 바꾸기, 순서 바꾸기
-        page.click("#btnBackWork")
+        page.click("#flow [data-flow='2']")  # 위쪽 진행 순서에서 2. 단계 만들기로
         page.wait_for_selector("#stepList li[data-step]")
         page.locator("#stepList li[data-step='금액 읽기'] button[data-sop=down]").click()
         page.wait_for_function("document.querySelector('#stepList li[data-step]').dataset.step === '전표 입력'")
@@ -410,7 +409,7 @@ def test_values_plan_steps_and_hosts_in_app_screen(eng, site, tmp_path):
         page.fill("#openForm input[name=dir]", str(task))
         page.click("#openForm button")
         page.wait_for_selector("#viewResult:not([hidden])")
-        assert "for n, row in enumerate(rows, 1):" in page.inner_text("#fileView")
+        assert "for n, row in enumerate(rows, 1):" in page.text_content("#fileView")
     finally:
         br.close()
         pw.stop()

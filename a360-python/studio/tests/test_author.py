@@ -149,6 +149,8 @@ def test_draft_then_repair_in_app(monkeypatch, tmp_path, shop_url, ui):  # noqa:
         page.wait_for_selector("#viewResult:not([hidden])")
 
         # 초안: 첫 답은 없는 키 -> 자동으로 다시 물음 -> 두 번째 답이 제안으로 보인다
+        page.click("#btnToTest")  # 3. 단계별 설정 -> 4. 시험 실행
+        page.wait_for_selector("#btnTest", state="visible")
         page.fill("#taskDesc", "로그인하고 정렬한 뒤 화면 제목을 돌려준다")
         page.click("#btnDraft")
         page.wait_for_selector("#propBox:not([hidden])", timeout=60000)

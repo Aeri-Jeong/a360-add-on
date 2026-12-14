@@ -140,3 +140,24 @@ def run(ctx, inputs):
     assert got == [("1. 가끔 실패", "failed"), ("1. 가끔 실패 (다시 시도 1)", "failed"), ("1. 가끔 실패 (다시 시도 2)", "success"),
                    ("2. 늘 실패", "failed"), ("2. 늘 실패 (다시 시도 1)", "skipped"),
                    ("3. 건마다 (줄 1)", "success"), ("3. 건마다 (줄 2)", "skipped"), ("3. 건마다 (줄 3)", "success")]
+
+
+def test_data_latest_picks_newest_matching_file(tmp_path):
+    """파일 이름에 *가 있으면 이름이 맞는 가장 최근 파일을 읽는다."""
+    import os
+
+    import pytest
+
+    from a360kit import data
+
+    for i, name in enumerate(["거래처_20261212.csv", "거래처_20261214.csv", "거래처_20261213.csv", "다른_20261215.csv", "~$거래처_x.csv"]):
+        f = tmp_path / name
+        f.write_text(f"이름\n{name}\n", encoding="utf-8-sig")
+        os.utime(f, (1_800_000_000 + i * 100, 1_800_000_000 + i * 100))
+    os.utime(tmp_path / "거래처_20261214.csv", (1_900_000_000, 1_900_000_000))
+    assert data.latest(tmp_path / "거래처_*.csv").name == "거래처_20261214.csv"
+    assert data.read_rows(str(tmp_path / "거래처_*.CSV")) == [{"이름": "거래처_20261214.csv"}]
+    assert data.headers(tmp_path / "거래처_2026121?.csv") == ["이름"]
+    assert data.latest(tmp_path / "거래처_20261212.csv").name == "거래처_20261212.csv"  # *가 없으면 그대로
+    with pytest.raises(FileNotFoundError, match="이름이 맞는 파일이 없습니다"):
+        data.latest(tmp_path / "없음_*.csv")

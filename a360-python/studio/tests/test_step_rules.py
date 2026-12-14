@@ -72,3 +72,50 @@ def test_value_condition_row_lookup_retry_and_max_rows(eng, site, tmp_path, monk
     eng.wait_idle()
     eng.submit("save")
     assert "if data.number(values.get('결과')) >= 1000:" in eng.wait_idle()["result"]["files"]["main.py"]
+
+
+def test_insert_step_in_the_middle_and_newest_file_by_pattern(eng, site, tmp_path):
+    """새 단계를 어느 단계 뒤에 넣을지 고른다. 반복 파일 이름에 *가 있으면 이름이 맞는 가장 최근 파일을 읽는다."""
+    import os
+
+    task = tmp_path / "task"
+    eng.submit("start", {"name": "전표", "mode": "guide", "out": str(task), "targets": [{"kind": "web", "name": "ACC", "url": site + "/form.html"}]})
+    eng.wait_idle()
+    _step(eng, {"do": "fill", "el": _el(eng, "거래처"), "value": "x"}, "거래처 입력")
+    _step(eng, {"do": "click", "el": _el(eng, "저장")}, "저장")
+
+    def add(body, name, after):
+        eng.submit("direct", body); eng.wait_idle()
+        eng.submit("run_plan", {"values": {}}); eng.wait_idle()
+        eng.submit("confirm", {"ok": True, "name": name, "after": after})
+        return [s["name"] for s in eng.wait_idle()["steps"]]
+
+    assert add({"do": "fill", "el": _el(eng, "금액"), "value": "5"}, "금액 입력", "거래처 입력") == ["거래처 입력", "금액 입력", "저장"]
+    # 같은 이름으로 그 단계 뒤에 넣으면 그 단계에 이어 붙는다. 맨 앞에도 넣을 수 있다
+    assert add({"do": "select", "el": _el(eng, "지출"), "value": "수입"}, "금액 입력", "금액 입력") == ["거래처 입력", "금액 입력", "저장"]
+    assert add({"do": "read", "el": _el(eng, "저장"), "name": "버튼"}, "먼저 읽기", "") == ["먼저 읽기", "거래처 입력", "금액 입력", "저장"]
+    eng.submit("save")
+    res = eng.wait_idle()["result"]
+    code = res["files"]["main.py"]
+    order = [code.index(x) for x in ("page.text('ACC.form.save')", "page.fill('ACC.form.vendor'", "page.fill('ACC.form.amount'", "select_option(", "page.click('ACC.form.save'")]
+    assert order == sorted(order), code
+
+    for i, name in enumerate(["거래처_1212.csv", "거래처_1214.csv", "거래처_1213.csv"]):
+        f = tmp_path / name
+        f.write_text("거래처\n" + "\n".join(f"{name[4:8]}-{k}" for k in range(i + 1)) + "\n", encoding="utf-8-sig")
+        os.utime(f, (1_800_000_000 + i, 1_800_000_000 + i))
+    os.utime(tmp_path / "거래처_1214.csv", (1_900_000_000, 1_900_000_000))
+    pattern = str(tmp_path / "거래처_*.csv")
+    eng.submit("excel_headers", {"path": pattern})
+    ex = eng.wait_idle()["excel"]
+    assert ex["columns"] == ["거래처"] and ex["file"] == "거래처_1214.csv" and ex["error"] is None
+    vendor = next(a for a in res["actions"] if a["do"] == "fill" and "거래처" in a["text"])
+    save = next(a for a in res["actions"] if a["do"] == "click")
+    eng.submit("set_edit", {"id": vendor["id"], "src": {"type": "row", "name": "거래처"}})
+    eng.submit("set_edit", {"id": save["id"], "critical": False})
+    eng.submit("set_plan", {"loop": {"from": "거래처 입력", "to": "저장", "input": "excel_path", "sample": pattern}})
+    eng.wait_idle()
+    eng.submit("save"); eng.wait_idle()
+    out = _run(task, tmp_path)
+    assert out["status"] == "success", out["error"]
+    assert out["result"]["줄_수"] == 2  # 가장 최근 파일(1214)의 두 줄

@@ -448,7 +448,8 @@ class Engine:
         self.note("브라우저나 프로그램에서 직접 조작하세요. 다 했으면 '이 조작을 단계로 넣기'를 누르세요.")
 
     def cmd_confirm(self, b: dict[str, Any]) -> None:
-        msg = self.work.confirm(bool(b.get("ok")), b.get("name"))
+        after = b.get("after")  # 넣을 자리: 단계 이름(그 뒤), ""(맨 앞), 없으면 맨 끝
+        msg = self.work.confirm(bool(b.get("ok")), b.get("name"), after if isinstance(after, str) else None)
         self.note(msg)
         self._set(phase="guiding", pending=None)
         self._refresh(shot=True)
@@ -598,7 +599,9 @@ class Engine:
 
         path = (b.get("path") or "").strip().strip('"')
         try:
-            self._set(excel={"path": path, "columns": data.headers(path), "error": None})
+            found = data.latest(path)
+            self._set(excel={"path": path, "columns": data.headers(found), "error": None,
+                             "file": found.name if str(found) != path else None})
         except Exception as exc:
             self._set(excel={"path": path, "columns": [], "error": f"{exc}"})
 
