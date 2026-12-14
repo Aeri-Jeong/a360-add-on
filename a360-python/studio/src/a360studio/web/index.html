@@ -11,12 +11,20 @@
   <div class="brand"><span class="mark">A</span><b>A360 스튜디오</b><span class="ver">__VERSION__</span></div>
   <div class="proj" id="projName"></div>
   <div class="top-right">
-    <span class="badge" id="llmBadge" title="LLM 연결">LLM 확인 전</span>
+    <span class="badge" id="llmBadge" title="말로 지시하기와 LLM 초안에 쓰는 LLM입니다. 처음 쓸 때 자동으로 찾습니다. 안 되면 옆의 'LLM 설정'에서 정합니다">LLM: 처음 쓸 때 자동 연결</span>
     <button class="ghost" id="btnHosts">허용 주소</button>
     <button class="ghost" id="btnSettings">LLM 설정</button>
     <button class="ghost" id="btnNew" hidden>새 과제</button>
   </div>
 </header>
+
+<nav class="flow" id="flow" aria-label="진행 순서">
+  <span data-flow="1"><i>1</i>과제와 대상 정하기</span>
+  <span data-flow="2"><i>2</i>단계 만들기 <small>녹화 또는 말로 지시</small></span>
+  <span data-flow="3"><i>3</i>값과 단계 다듬기</span>
+  <span data-flow="4"><i>4</i>시험 실행</span>
+  <span data-flow="5"><i>5</i>A360에서 돌리기</span>
+</nav>
 
 <div class="busy" id="busy" hidden><span class="spin"></span><span id="busyText"></span></div>
 
@@ -30,18 +38,19 @@
     <form class="card" id="startForm" autocomplete="off">
       <label>과제 이름<input name="name" placeholder="예: 월말 청구서 다운로드" required></label>
       <div class="targets-box">
-        <div class="targets-head"><b>대상</b> <small>이 업무에서 쓰는 사이트와 프로그램을 모두 넣습니다. 나중에 더할 수도 있습니다</small></div>
+        <div class="targets-head"><b>대상 (이 업무에서 쓰는 사이트와 프로그램)</b> <small>모두 넣습니다. 나중에 더할 수도 있습니다</small></div>
         <div id="targetRows"></div>
         <div class="row"><button type="button" class="ghost sm" id="btnAddWeb">+ 사이트 추가</button><button type="button" class="ghost sm" id="btnAddDesk">+ 프로그램 추가</button></div>
-        <p class="muted small">이름은 영어로 (예: ERP). 셀렉터 이름 맨 앞과 A360 자격 증명 이름으로 씁니다. 프로그램은 실행 파일(.exe) 경로를 넣습니다. 떠 있으면 그 창에 붙고, 없으면 실행합니다.</p>
+        <p class="muted small"><b>이름</b>은 영어로 짧게 적습니다 (예: ERP). 화면에서 어느 사이트인지 구분하는 이름이고, A360에서 로그인 계정(자격 증명)을 넘길 때도 이 이름을 씁니다.<br><b>프로그램</b>은 실행 파일(.exe) 위치를 넣습니다. 이미 켜져 있으면 그 창을 쓰고, 꺼져 있으면 켭니다.</p>
       </div>
-      <label>저장할 폴더 <small>비우면 내 문서 아래 a360studio 폴더</small><input name="out" placeholder="C:\a360studio\과제이름"></label>
+      <label>만든 과제를 저장할 폴더 <small>비우면 내 문서 아래 a360studio 폴더</small><input name="out" placeholder="C:\a360studio\과제이름"></label>
+      <p class="modes-q"><b>어떻게 만들까요?</b> <small>둘 다 나중에 값, 반복, 조건을 화면에서 고를 수 있습니다</small></p>
       <div class="modes">
         <button type="submit" class="mode" data-mode="record">
-          <span class="mode-ico">●</span><b>시연 녹화로 만들기</b><span>업무를 한 번 해 보이면 그대로 기록합니다</span>
+          <span class="mode-ico">●</span><b>시연 녹화로 만들기</b><span>업무를 평소처럼 한 번 해 보이면 그대로 기록합니다. 가장 쉽습니다 (LLM 없이도 됩니다)</span>
         </button>
         <button type="submit" class="mode" data-mode="guide">
-          <span class="mode-ico">✎</span><b>말로 지시해서 만들기</b><span>"로그인해줘"처럼 쓰면 한 단계씩 실행하고 확인합니다</span>
+          <span class="mode-ico">✎</span><b>말로 지시해서 만들기</b><span>"로그인해줘"처럼 쓰면 LLM이 한 단계씩 실행하고, 맞는지 확인받습니다</span>
         </button>
       </div>
     </form>
@@ -56,7 +65,7 @@
         <li>사이트는 업무용 브라우저의 탭으로 하나씩 열리고, 프로그램은 실행 파일 경로로 찾아 연결합니다. 여러 개를 오가며 써도 됩니다.</li>
         <li>클릭, 입력, 선택이 단계별로 기록됩니다. 말로 지시할 때는 단계마다 맞는지 물어봅니다.</li>
         <li>비밀번호는 저장하지 않고 A360 Credential Vault에서 받도록 바뀝니다.</li>
-        <li>'코드 만들기'를 누르면 과제 폴더(main.py, 셀렉터)가 생기고, 바로 시험 실행할 수 있습니다.</li>
+        <li>'코드 만들기'를 누르면 과제 폴더가 생깁니다. 그다음 화면에서 값, 반복, 조건을 고르고 바로 시험 실행할 수 있습니다.</li>
       </ol>
     </aside>
   </section>
@@ -98,8 +107,9 @@
       </div>
 
       <div id="cardConfirm" class="card confirm" hidden>
-        <h3>이 단계가 맞나요?</h3>
-        <p class="muted">오른쪽 화면과 실제 화면을 보고 정해 주세요.</p>
+        <h3>방금 한 것이 맞나요?</h3>
+        <ul class="did" id="didList"></ul>
+        <p class="muted">오른쪽 '지금 화면'과 실제 화면을 보고 정해 주세요. 같은 이름으로 이어서 넣으면 한 단계로 묶입니다.</p>
         <label>단계 이름<input id="stepName"></label>
         <div class="row"><button class="primary" id="btnYes">맞아요, 단계에 넣기</button><button class="danger" id="btnNo">아니요, 버리고 되돌리기</button></div>
       </div>
@@ -138,11 +148,14 @@
     </form>
     <div class="col-head"><h2>지금 화면</h2><button class="ghost sm" id="btnShot">새로 보기</button></div>
     <div class="screen"><img id="shot" alt=""><div class="screen-meta"><b id="scrTitle"></b><span id="scrUrl"></span></div></div>
-    <div class="col-head"><h2>화면 요소</h2><button class="ghost sm" id="btnEls">불러오기</button></div>
-    <input id="elFilter" class="filter" placeholder="찾기 (예: 로그인, 조회)">
-    <input id="readName" class="filter" placeholder="'읽기'로 읽을 값의 이름 (예: 금액)">
-    <p class="muted small">입력칸에 읽은 값을 넣으려면 넣을 글자에 {{var:이름}} 이라고 적습니다.</p>
-    <ul id="elList" class="el-list"></ul>
+    <div id="elBox">
+      <div class="col-head"><h2>화면 요소 <small>LLM 없이 직접 고르기</small></h2><button class="ghost sm" id="btnEls">다시 불러오기</button></div>
+      <p class="muted small">지금 화면의 버튼과 입력칸입니다. <b>입력</b>: 글자를 적고 누름 · <b>클릭</b>: 그 버튼을 누름 · <b>읽기</b>: 그 자리의 값을 읽어 둠 (금액, 결과 등)</p>
+      <input id="elFilter" class="filter" placeholder="찾기 (예: 로그인, 조회)">
+      <datalist id="varList"></datalist>
+      <p class="muted small" id="varHint" hidden></p>
+      <ul id="elList" class="el-list"></ul>
+    </div>
   </section>
 </main>
 
@@ -151,6 +164,7 @@
   <section class="col">
     <div class="col-head"><h2>만들어진 과제</h2><button class="ghost sm" id="btnFolder">폴더 열기</button></div>
     <p class="path" id="resDir"></p>
+    <div class="next-box"><b>이제 할 일</b> ① 아래 <b>값 정하기</b>에서 넣는 값이 어디서 오는지 고릅니다 → ② 반복이나 조건이 있으면 <b>단계마다 정하기</b> → ③ 오른쪽 <b>시험 실행</b> → ④ 잘 되면 <b>A360에서 돌리기</b>. 그대로 써도 되면 바로 ③으로 가도 됩니다.</div>
     <ul class="todos" id="resTodos"></ul>
 
     <div id="propBox" class="card proposal" hidden>
@@ -171,12 +185,12 @@
     </div>
 
     <details class="card" id="cardValues">
-      <summary><b>값 정하기</b> <small>넣는 값이 어디서 오는지, 화면에서 읽은 값의 이름, 되돌릴 수 없는 버튼</small></summary>
+      <summary><b>① 값 정하기</b> <small>넣는 값이 어디서 오는지, 화면에서 읽은 값의 이름, 되돌릴 수 없는 버튼</small></summary>
       <div id="valueRows"></div>
     </details>
 
     <details class="card" id="cardPlanEdit">
-      <summary><b>단계마다 정하기</b> <small>언제 진행하나, 반복하나, 문제가 생기면</small></summary>
+      <summary><b>② 단계마다 정하기</b> <small>언제 진행하나, 반복하나, 문제가 생기면 (필요할 때만)</small></summary>
       <div class="plan-edit">
         <p class="muted small">단계를 누르면 세 가지를 고를 수 있습니다. 고른 대로 코드가 만들어집니다 (LLM을 쓰지 않습니다).</p>
         <div id="stepRules"></div>
@@ -188,14 +202,15 @@
     </details>
 
     <div id="filesBox">
+      <p class="muted small files-note">아래는 만들어진 코드입니다. 읽지 않아도 됩니다 (검토하는 사람용).</p>
       <div class="tabs" id="fileTabs"></div>
       <pre class="code" id="fileView"></pre>
     </div>
   </section>
   <section class="col side">
     <div class="card" id="cardDraft">
-      <h3>LLM으로 스크립트 완성</h3>
-      <p class="muted">시연을 그대로 옮긴 코드를 LLM이 업무에 맞게 전체를 다시 씁니다 (반복, 조건, 예외 처리). 넣었던 값과 비밀번호는 LLM에 보내지 않습니다.</p>
+      <h3>LLM으로 스크립트 완성 <small>(선택)</small></h3>
+      <p class="muted">왼쪽에서 고를 수 없는 복잡한 처리(합계 내기, 여러 조건 등)가 있을 때만 씁니다. 업무를 글로 설명하면 LLM이 코드를 다시 씁니다. 넣었던 값과 비밀번호는 LLM에 보내지 않습니다.</p>
       <textarea id="taskDesc" rows="5" placeholder="이 업무를 설명해 주세요. 예:&#10;- 조회 결과 표의 모든 줄에서 금액을 읽어 합계를 돌려준다&#10;- 결과가 없으면 '데이터 없음'으로 끝낸다&#10;- 거래처는 입력으로 받는다"></textarea>
       <button class="primary" id="btnDraft">LLM 초안 쓰기</button>
     </div>
@@ -208,11 +223,11 @@
       <div class="row"><button class="primary" id="btnPasteSend2">답 보내기</button><button class="ghost" id="btnPasteCancel2">취소</button></div>
     </div>
     <div class="card">
-      <h3>시험 실행</h3>
+      <h3>③ 시험 실행</h3>
       <p class="muted" id="testHint">새 브라우저로 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다.</p>
       <div id="testInputs"></div>
       <div id="testSecrets"></div>
-      <label class="check-line"><input type="checkbox" id="testReal"> 제출, 결재처럼 되돌릴 수 없는 버튼도 실제로 누르기 <small>끄면 그 버튼 직전에 멈춥니다</small></label>
+      <label class="check-line wrap"><input type="checkbox" id="testReal"> <span>제출, 결재처럼 되돌릴 수 없는 버튼도 실제로 누르기<br><small>꺼 두면 그 버튼 직전에 멈춥니다 (안전)</small></span></label>
       <button class="primary" id="btnTest">시험 실행</button>
       <ul class="test-list" id="testList"></ul>
       <div id="failBox" hidden>
@@ -224,12 +239,17 @@
       <button class="primary" id="btnRepair" hidden>LLM으로 실패한 단계 고치기</button>
     </div>
     <div class="card soft">
-      <h3>A360에서 돌리기</h3>
+      <h3>④ A360에서 돌리기</h3>
       <p>PyRunner의 <b>Python 파일 실행</b> 액션에서 .py 파일 경로를 이 폴더의 <code>pyrunner_run.py</code>로 지정합니다.
         입력 사전의 키는 input.sample.json의 inputs와 같게, 자격 증명 이름은 <code id="sysName"></code>로 넣습니다.</p>
     </div>
-    <button class="ghost" id="btnBackWork">단계 화면으로 돌아가기 (단계 빼기, 순서 바꾸기)</button>
-    <button class="ghost" id="btnResume">대상을 열고 단계 이어서 만들기</button>
+    <div class="card soft">
+      <h3>단계를 고치고 싶을 때</h3>
+      <button class="ghost" id="btnBackWork">단계 목록 보기</button>
+      <p class="muted small">단계 순서 바꾸기, 이름 바꾸기, 빼기를 합니다. 사이트나 프로그램은 열지 않습니다.</p>
+      <button class="ghost" id="btnResume">대상을 다시 열고 단계 더 만들기</button>
+      <p class="muted small">사이트와 프로그램을 처음 화면으로 다시 열어 새 단계를 더합니다.</p>
+    </div>
   </section>
 </main>
 

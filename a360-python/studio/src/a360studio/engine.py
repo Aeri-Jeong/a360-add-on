@@ -346,7 +346,7 @@ class Engine:
                           else brains.load(None, _Say(self), folder, paste=UiPaste()))
             if self.work is not None:
                 self.work.brain = self.brain
-            self._set(llm=getattr(self.brain, "label", type(self.brain).__name__))
+            self._set(llm=getattr(self.brain, "label", type(self.brain).__name__) if self.brain is not None else "없음")
         elif self.work is not None:
             self.work.brain = self.brain
 
@@ -439,7 +439,7 @@ class Engine:
             self._set(phase="guiding", plan=None)
             self._refresh(shot=True)
             return
-        self._set(phase="executed", plan=None, pending={"name": plan["name"]})
+        self._set(phase="executed", plan=None, pending={"name": plan["name"], "did": list(plan.get("desc") or [])})
         self._refresh(shot=True)
 
     def cmd_manual(self, b: dict[str, Any]) -> None:
@@ -503,6 +503,16 @@ class Engine:
         res["keys"] = [{"key": k, "text": (v.get("fingerprint") or {}).get("label") or (v.get("fingerprint") or {}).get("text") or k}
                        for k, v in bld.selectors.items()]
         res["vars"] = list(dict.fromkeys(a["var"] for a in bld.actions if a["do"] == "read"))
+        # 시험 실행 칸에 '입력 이름'만 보이면 어느 칸인지 모른다: 그 값이 들어가는 칸을 같이 보여 준다
+        labels: dict[str, str] = {}
+        for a in res["actions"]:
+            if a["do"] in ("fill", "select", "upload") and a["src"].get("type") == "input":
+                key = a["id"].split("#")[0]
+                for nm in (a["src"].get("name"), key.split(".")[-1]):
+                    if nm and nm in res["inputs"]:
+                        labels.setdefault(nm, a["text"].split(" <-")[0])
+                        break
+        res["input_labels"] = labels
         res["plan"], res["edits"] = self.work.plan, self.work.edits
         res["dirty"] = dirty  # 값, 반복, 단계를 바꿨는데 아직 코드를 다시 만들지 않음
         self._set(result=res, steps=self.work.step_views())

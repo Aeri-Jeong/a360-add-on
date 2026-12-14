@@ -55,6 +55,7 @@
   function show(v) {
     view = v;
     for (const id of ["viewHome", "viewWork", "viewResult"]) $(id).hidden = id !== "view" + v[0].toUpperCase() + v.slice(1);
+    renderFlow();
   }
 
   function render(prev) {
@@ -65,6 +66,7 @@
     $("busyText").textContent = S.busy || "";
     document.querySelectorAll("button").forEach((b) => { if (!b.closest("dialog")) b.disabled = !!S.busy; });
     if (S.llm) { $("llmBadge").textContent = "LLM: " + S.llm; $("llmBadge").className = "badge ok"; }
+    renderFlow();
 
     for (const n of S.notes || []) if (n.t > lastNote) { toast(n.text, n.kind); lastNote = n.t; }
 
@@ -83,8 +85,20 @@
     if (S.result && JSON.stringify(S.excel) !== JSON.stringify(prev.excel)) renderResult();
     renderWork();
     if (S.shot_at && S.shot_at !== lastShot) { lastShot = S.shot_at; loadShot(); }
+    renderFlow();
   }
 
+  // 위쪽 진행 순서: 지금 어디에 있는지
+  function renderFlow() {
+    let at = 1;
+    if (typeof S !== "undefined" && S && S.project) at = view === "result" ? (S.test && !S.test.running && (S.test.ok || S.test.stopped) ? 5 : S.test ? 4 : 3) : 2;
+    document.querySelectorAll("#flow [data-flow]").forEach((el) => {
+      const n = Number(el.dataset.flow);
+      el.className = n < at ? "done" : n === at ? "on" : "";
+    });
+  }
+
+  let autoEls = "";
   function renderWork() {
     const rec = S.project.mode === "record";
     renderTargets(rec);
@@ -113,6 +127,16 @@
     $("cardPaste").hidden = S.phase !== "paste" || !S.paste || !!S.paste.purpose;
     if (S.phase === "planned" && S.plan) renderPlan();
     if (S.phase === "executed" && S.pending && document.activeElement !== $("stepName")) $("stepName").value = S.pending.name;
+    if (S.phase === "executed") $("didList").innerHTML = ((S.pending && S.pending.did) || []).map((d) => `<li>${esc(d)}</li>`).join("");
+    // 직접 고르기 목록은 말로 지시하기에서만 쓴다. 화면이 바뀔 때마다 알아서 다시 불러온다
+    $("elBox").hidden = rec || !live;
+    const elsKey = [S.project.out, (S.steps || []).length, (S.targets || []).filter((t) => t.active).map((t) => t.name).join(), S.screen?.url, S.phase].join("|");
+    if (!rec && live && S.phase === "guiding" && !S.busy && elsKey !== autoEls) { autoEls = elsKey; cmd("elements"); }
+    // 읽어 둔 값: 넣을 글자 칸에서 고를 수 있게
+    const names = [...new Set((S.steps || []).flatMap((st) => st.actions).map((a) => (/값 읽기: .*-> '([^']+)'/.exec(a) || [])[1]).filter(Boolean))];
+    $("varList").innerHTML = names.map((n) => `<option value="{{var:${esc(n)}}}">읽어 둔 값 '${esc(n)}'</option>`).join("");
+    $("varHint").hidden = !names.length;
+    $("varHint").textContent = names.length ? `읽어 둔 값(${names.join(", ")})을 입력칸에 넣으려면 '넣을 글자' 칸을 눌러 목록에서 고르세요.` : "";
     if (S.phase === "paste" && S.paste && $("pasteQ").value !== S.paste.question) { $("pasteQ").value = S.paste.question; $("pasteA").value = ""; }
     // 지금 화면
     $("scrTitle").textContent = S.screen?.title || "";
@@ -162,12 +186,12 @@
       let btns = "";
       if (!rec) {
         if (pw) btns = `<button class="ghost" data-act="secret" data-el="${e.idx}">비밀 값 넣기</button>`;
-        else if (typing) btns = `<input data-val="${e.idx}" placeholder="넣을 글자"><button class="ghost" data-act="fill" data-el="${e.idx}">입력</button><button class="ghost" data-act="read" data-el="${e.idx}">읽기</button>`;
+        else if (typing) btns = `<input data-val="${e.idx}" placeholder="넣을 글자" list="varList"><button class="ghost" data-act="fill" data-el="${e.idx}">입력</button><button class="ghost" data-act="read" data-el="${e.idx}">읽기</button>`;
         else if (sel) btns = `<input data-val="${e.idx}" placeholder="고를 항목"><button class="ghost" data-act="select" data-el="${e.idx}">선택</button>`;
         else btns = `<button class="ghost" data-act="click" data-el="${e.idx}">클릭</button><button class="ghost" data-act="read" data-el="${e.idx}">읽기</button>`;
       }
       return `<li><span class="t" title="${esc(e.text)}">${esc(e.text)}</span>${btns}</li>`;
-    }).join("") || `<li class="muted">'불러오기'를 누르면 지금 화면의 버튼, 입력칸이 나옵니다.</li>`;
+    }).join("") || `<li class="muted">${f ? "찾는 글자가 들어간 요소가 없습니다." : "지금 화면에서 찾은 버튼이나 입력칸이 없습니다. 화면이 다 뜬 뒤 '다시 불러오기'를 눌러 보세요."}</li>`;
   }
 
   let chipsKey = "";
@@ -282,7 +306,7 @@
         else if (t === "row") extra = cols.length
           ? `<select data-srcname="${esc(a.id)}"><option value="">(열 고르기)</option>${cols.map((v) => `<option ${v === a.src.name ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>`
           : `<input data-srcname="${esc(a.id)}" value="${esc(a.src.name || "")}" placeholder="열 제목 (아래 '반복과 조건'에서 제목 줄을 읽으면 고를 수 있습니다)">`;
-        else if (t === "input") extra = `<input data-srcname="${esc(a.id)}" value="${esc(a.src.name || "")}" placeholder="입력 이름 (비우면 자동)" pattern="[A-Za-z_][A-Za-z0-9_]*" title="bot이 넘겨줄 입력의 이름 (영어)">`;
+        else if (t === "input") extra = `<input data-srcname="${esc(a.id)}" value="${esc(a.src.name || "")}" placeholder="bot이 넘겨줄 값의 이름 (영어, 비우면 자동)" pattern="[A-Za-z_][A-Za-z0-9_]*" title="A360 bot이 이 이름으로 값을 넘겨줍니다 (영어)">`;
         ctl = `<select data-src="${esc(a.id)}">${opts}</select>${extra}`;
       }
       return `${head}<div class="vrow" data-id="${esc(a.id)}"><span class="vt" title="${esc(a.id)}">${esc(a.text)}</span><span class="vc">${ctl}</span></div>${sub}`;
@@ -365,6 +389,8 @@
          <input data-loopmax type="number" min="0" max="100000" value="${esc(i === li ? lp.max || "" : "")}" placeholder="전부"> 건</span>`;
       return `<details class="stepq" data-group="${esc(g)}" ${open.has(g) ? "open" : ""}>
         <summary><b>${i + 1}. ${esc(g)}</b> <small>${esc(ruleSummary(r, g, i))}</small></summary>
+        <div class="q acts"><ul>${(r.actions || []).filter((a) => a.group === g).map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>
+          <button type="button" class="ghost xs" data-rename="${esc(g)}">단계 이름 바꾸기</button></div>
         <div class="q"><b>언제 진행하나요?</b><div class="qa">
           ${sel("data-when", [["", "항상"], ["value", "읽은 값이 조건에 맞을 때만"], ["exists", "이 요소가 보일 때만"], ["missing", "이 요소가 안 보일 때만"]], c.when)}
           <span data-keybox ${c.when === "exists" || c.when === "missing" ? "" : "hidden"}>${sel("data-key", keyOpts, c.key)}</span>
@@ -379,6 +405,12 @@
     }).join("") || `<p class="muted">단계가 없습니다.</p>`;
   }
   $("btnHeaders").onclick = () => cmd("excel_headers", { path: $("loopPath").value });
+  $("stepRules").addEventListener("click", (ev) => {
+    const b = ev.target.closest("button[data-rename]");
+    if (!b) return;
+    const name = prompt("단계의 새 이름 (무엇을 하는 단계인지 알 수 있게)", b.dataset.rename);
+    if (name && name.trim() && name.trim() !== b.dataset.rename) cmd("step_op", { op: "rename", name: b.dataset.rename, new: name.trim() });
+  });
   $("stepRules").addEventListener("change", (ev) => {
     const box = ev.target.closest("details.stepq");
     if (!box) return;
@@ -422,12 +454,12 @@
   // ---- 시험 입력값 -----------------------------------------------------------------
   function renderTestInputs() {
     const inputs = S.result.inputs || {};
-    const key = JSON.stringify(Object.keys(inputs));
+    const key = JSON.stringify([Object.keys(inputs), S.result.input_labels]);
     const box = $("testInputs");
     if (box.dataset.key === key) return;
     box.dataset.key = key;
     box.innerHTML = Object.keys(inputs).map((k) =>
-      `<label>${esc(k)} <small>시험에 쓸 입력값</small><input data-inp="${esc(k)}" value="${esc(inputs[k])}" autocomplete="off"></label>`).join("");
+      `<label>${esc((S.result.input_labels || {})[k] || k)} <small>시험에 쓸 값 · 입력 이름 ${esc(k)}</small><input data-inp="${esc(k)}" value="${esc(inputs[k])}" autocomplete="off"></label>`).join("");
   }
   const testInputs = () => {
     const out = {};
@@ -547,7 +579,18 @@
     if (!b) return;
     const el = Number(b.dataset.el), act = b.dataset.act;
     const val = $("elList").querySelector(`input[data-val="${el}"]`)?.value || "";
-    if (act === "read") { cmd("direct", { do: "read", el, name: $("readName").value.trim() }); $("readName").value = ""; }
+    if (act === "read") {
+      const row = b.closest("li");
+      let box = row.querySelector(".read-name");
+      if (!box) {  // 먼저 이름을 묻는다: 이 이름으로 다른 칸에 넣거나 bot에 돌려준다
+        row.insertAdjacentHTML("beforeend", `<span class="read-name"><input placeholder="읽은 값에 붙일 이름 (예: 금액)"><button class="primary xs" data-act="read" data-el="${el}">읽기</button></span>`);
+        row.querySelector(".read-name input").focus();
+        return;
+      }
+      const name = box.querySelector("input").value.trim();
+      if (!name) { box.querySelector("input").focus(); return toast("읽은 값에 붙일 이름을 적어 주세요 (예: 금액, 결과)", "error"); }
+      cmd("direct", { do: "read", el, name });
+    }
     else if (act === "secret") cmd("direct", { do: "fill", el, secret: true });
     else cmd("direct", { do: act, el, value: val });
   });
