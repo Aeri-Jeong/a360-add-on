@@ -76,6 +76,9 @@ class _Gen:
         self.uses_data = False
         self.plan = plan or {}
         self.downloads = 0
+        self.uses_business = False  # 조건에 안 맞으면 멈추기 (BusinessError)
+        self.loop_try = False       # 반복 안에 '다음 건으로'가 있어 try/except SkipItem을 쓴다
+        self.names: list[str] = []  # 단계 이름 (순서대로). 반복 구간을 따질 때 쓴다
 
     def value(self, a: dict[str, Any], secret_name: str) -> str:
         """넣는 값을 코드에서 어떻게 적을지: 비밀 값, 고정값, 읽은 값, 엑셀 열, 실행 때 받는 값."""
@@ -119,6 +122,15 @@ class _Gen:
             return [f"{v}.locate({key!r}).type_keys({KEYS.get(k, '{ENTER}')!r})" if desk else f"{v}.locate({key!r}).press({k!r})"]
         if do == "read":
             self.uses_values = True
+            m = a.get("match") or {}
+            if m.get("col") and not desk and a.get("what") != "table":
+                col = str(m["col"]).strip()
+                src = dict(m.get("src") or {})
+                if (src.get("type") or "input") == "input" and not src.get("name"):
+                    src["name"] = "match_value"
+                val = self.value({"do": "fill", "key": key, "src": src, "value": ""}, secret_name)
+                return [f"values[{a.get('var') or '값'!r}] = {v}.cell({key!r}, {int(col) if col.isdigit() else repr(col)}, {val})"
+                        f"  # 표에서 {col + '번째' if col.isdigit() else repr(col)} 열이 이 값인 줄을 찾아, 누른 칸과 같은 열을 읽는다"]
             fn = "table" if a.get("what") == "table" and not desk else "text"
             return [f"values[{a.get('var') or '값'!r}] = {v}.{fn}({key!r})  # 화면에서 읽은 값"
                     + (" (표 전체: 줄마다 칸 글자 목록)" if fn == "table" else "")]
@@ -129,26 +141,130 @@ class _Gen:
             return [f"{v}.upload({key!r}, {self.value(a, secret_name)})  # 파일 선택 칸에 파일 넣기 (파일 경로)"]
         return None
 
-    # ---- 반복(엑셀 줄마다)과 조건(요소가 보일 때만) ---------------------------------------
+    # ---- 반복(엑셀 줄마다), 조건, 실패 처리 ----------------------------------------------
+    def loop_names(self) -> list[str]:
+        """반복 구간에 들어가는 단계 이름."""
+        lp = self.plan.get("loop") or {}
+        if not lp or lp.get("from") not in self.names:
+            return []
+        i = self.names.index(lp["from"])
+        end = lp.get("to") or lp["from"]
+        j = max(self.names.index(end) if end in self.names else i, i)
+        return self.names[i:j + 1]
+
     def loop_open(self, name: str) -> list[str]:
+        """반복을 여는 줄들. 마지막 줄 다음부터 한 칸 들여 쓴다 (try가 있으면 두 칸: loop_depth)."""
         lp = self.plan.get("loop") or {}
         if not lp or lp.get("from") != name:
             return []
         self.uses_data = True
         nm = slug(lp.get("input"), "") or "excel_path"
         self.inputs.setdefault(nm, lp.get("sample") or "")
-        return [f"rows = data.read_rows(inputs[{nm!r}])  # 엑셀(또는 CSV)의 첫 줄은 제목, 그다음 줄부터 한 줄씩",
-                "for n, row in enumerate(rows, 1):"]
+        try:
+            mx = max(0, int(lp.get("max") or 0))
+        except (TypeError, ValueError):
+            mx = 0
+        cut = f"[:{mx}]" if mx else ""
+        inner = self.loop_names()
+        errs, conds = self.plan.get("errors") or {}, self.plan.get("conds") or {}
+        self.loop_try = any((errs.get(n) or {}).get("action") == "next" for n in inner)
+        out = [f"rows = data.read_rows(inputs[{nm!r}]){cut}  # 엑셀(또는 CSV)의 첫 줄은 제목, 그다음 줄부터 한 줄씩"
+               + (f" (한 번에 최대 {mx}줄)" if mx else ""),
+               "for n, row in enumerate(rows, 1):"]
+        if self.loop_try:
+            out.append("    try:")
+        return out
+
+    @property
+    def loop_depth(self) -> int:
+        return 2 if self.loop_try else 1
 
     def loop_close(self, name: str) -> bool:
         lp = self.plan.get("loop") or {}
         return bool(lp) and (lp.get("to") or lp.get("from")) == name
 
-    def cond(self, name: str, var_of: Any) -> str | None:
-        c = (self.plan.get("conds") or {}).get(name)
-        if not c or not c.get("key"):
-            return None
-        return f"if {'not ' if c.get('when') == 'missing' else ''}{var_of(c['key'])}.exists({c['key']!r}):"
+    def loop_end(self) -> list[str]:
+        """반복을 닫는 줄들 (for와 같은 깊이 기준)."""
+        out = []
+        if self.loop_try:
+            self.uses_values = True
+            out += ["    except SkipItem:  # 이 건은 그만두고 다음 건으로",
+                    '        values.setdefault("건너뛴_줄", []).append(n)']
+            self.loop_try = False
+        return out
+
+    def _cond_expr(self, c: dict[str, Any], var_of: Any) -> tuple[str, str] | None:
+        """(조건 식, 사람이 읽는 설명). 정해지지 않았으면 None."""
+        when = c.get("when")
+        if when in ("exists", "missing") and c.get("key"):
+            return (f"{'not ' if when == 'missing' else ''}{var_of(c['key'])}.exists({c['key']!r})",
+                    f"요소 {c['key']}이(가) {'안 보일' if when == 'missing' else '보일'} 때")
+        if when == "value" and c.get("var"):
+            self.uses_values = True
+            var, op, val = str(c["var"]), c.get("op") or "eq", str(c.get("value") if c.get("value") is not None else "")
+            got = f"str(values.get({var!r}, '')).strip()"
+            word = {"eq": "와 같을", "ne": "와 다를", "contains": "이(가) 들어 있을", "ge": " 이상일", "le": " 이하일"}.get(op, "와 같을")
+            say = f"읽은 값 '{var}'이(가) {val!r}{word} 때"
+            if op in ("ge", "le"):
+                try:
+                    num = float(val.replace(",", ""))
+                except ValueError:
+                    self.todos.append(f"조건의 비교 값 {val!r}이(가) 숫자가 아니라 '같을 때'로 바꿔 넣었습니다")
+                    return f"{got} == {val!r}", say
+                self.uses_data = True
+                lit = int(num) if num == int(num) else num
+                return f"data.number(values.get({var!r})) {'>=' if op == 'ge' else '<='} {lit}", say
+            if op == "contains":
+                return f"{val!r} in {got}", say
+            return f"{got} {'!=' if op == 'ne' else '=='} {val!r}", say
+        return None
+
+    def step_open(self, num: int, name: str, in_loop: bool, var_of: Any,
+                  acts: list[dict[str, Any]] | None = None) -> list[tuple[str, bool]]:
+        """단계를 여는 줄들. (줄, 그다음 줄부터 한 칸 더 들여 쓰는지). 맨 끝은 항상 with 줄이다.
+
+        조건: 맞을 때만 실행(건너뛰기) / 안 맞으면 멈춤 / 안 맞으면 다음 건으로(반복 안).
+        실패 처리: 다시 시도 0~3번, 그래도 안 되면 멈춤 / 이 단계만 건너뜀 / 다음 건으로(반복 안).
+        """
+        out: list[tuple[str, bool]] = []
+        c = (self.plan.get("conds") or {}).get(name) or {}
+        expr = self._cond_expr(c, var_of) if c else None
+        if expr:
+            code, say = expr
+            other = c.get("else") or "skip"
+            if other == "next" and not in_loop:
+                self.todos.append(f"'{name}' 단계의 '다음 건으로'는 반복 안에서만 됩니다. 건너뛰기로 넣었습니다")
+                other = "skip"
+            if other == "stop":
+                self.uses_business = True
+                out += [(f"if not ({code}):  # {say}만 진행한다", False),
+                        (f"    raise BusinessError({'조건에 맞지 않아 멈춤: ' + name!r}, code=\"CONDITION\")", False)]
+            elif other == "next":
+                out += [(f"if not ({code}):  # {say}만 진행한다. 아니면 다음 건으로", False),
+                        ('    values.setdefault("건너뛴_줄", []).append(n)', False), ("    continue", False)]
+                self.uses_values = True
+            else:
+                out.append((f"if {code}:  # {say}만 이 단계를 한다", True))
+        e = (self.plan.get("errors") or {}).get(name) or {}
+        try:
+            retries = max(0, min(int(e.get("retries") or 0), 3))
+        except (TypeError, ValueError):
+            retries = 0
+        action = e.get("action") or "stop"
+        if action == "next" and not in_loop:
+            self.todos.append(f"'{name}' 단계의 '다음 건으로'는 반복 안에서만 됩니다. 멈춤으로 넣었습니다")
+            action = "stop"
+        label = _step_name(num, name, in_loop)
+        if retries or action != "stop":
+            if retries and any(a.get("critical") for a in acts or []):
+                self.todos.append(f"'{name}' 단계에는 되돌릴 수 없는 버튼이 있는데 다시 시도를 걸었습니다. 같은 제출이 두 번 될 수 있으니 확인해 주세요")
+            say = {"stop": "멈춘다", "skip": "이 단계만 건너뛴다", "next": "이 건은 그만두고 다음 건으로 간다"}[action]
+            out += [(f"for attempt in step.attempts({label}, retries={retries}, on_fail={action!r}):"
+                     f"  # 안 되면 {retries}번 다시 하고, 그래도 안 되면 {say}", True),
+                    ("with attempt:", False)]
+        else:
+            out.append((f"with step({label}):", False))
+        return out
 
 
 def group_names(b: Builder, targets: list[dict[str, Any]] | None = None) -> list[str]:
@@ -253,6 +369,7 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
         groups[-1][1].append(a)
         loc[n] = a.get("url_after") or (a["url"] if a.get("do") == "goto" else loc[n])
 
+    g.names = [nm for nm, _ in groups]
     prev: str | None = None
     num = 0
     for name, acts in groups:
@@ -276,12 +393,14 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
             emit("", 1)
             for ln in opening:
                 emit(ln, 1)
-            in_loop, depth = True, 1
-        cond = g.cond(name, var_of_key)
-        if cond:
-            emit(cond, 1)
-            depth += 1
-        emit(_step_line(num, name, in_loop), 1)
+            in_loop, depth = True, g.loop_depth
+            prev = None  # 반복이 돌 때마다 맞는 탭이나 창을 다시 앞으로
+        extra = 0
+        for text, nest in g.step_open(num, name, in_loop, var_of_key, acts):
+            emit(text, 1)
+            if nest:
+                depth += 1
+                extra += 1
         for a in acts:
             n, do, key = a["target"], a["do"], a.get("key")
             v = var[n]
@@ -320,10 +439,15 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
             elif after and not is_desk(n) and after.split("#")[0] != cur[n].split("#")[0]:
                 emit(f"{v}.expect(url={_url_part(after, cur[n])!r})  # 기대한 화면으로 넘어갔는지")
                 cur[n] = after
-        if cond:
-            depth -= 1
+        if extra:
+            prev = None  # 건너뛸 수 있는 단계 뒤에는 어느 탭이나 창이 앞에 있는지 모른다
+        depth -= extra
         if in_loop and g.loop_close(name):
-            in_loop, depth = False, 0
+            depth = 0
+            for ln in g.loop_end():
+                emit(ln, 1)
+            in_loop = False
+            prev = None
             emit('values["줄_수"] = len(rows)', 1)
             g.uses_values = True
     if not b.actions:
@@ -342,7 +466,9 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
     kinds = [k for k, has in (("사이트", any(n in webs for n in used)), ("데스크톱 프로그램", any(n in desks for n in used))) if has]
     mods = ", ".join(sorted({"step", "task"} | ({"web"} if any(n in webs for n in used) else set())
                             | ({"desktop"} if any(n in desks for n in used) else set())
-                            | ({"data"} if g.uses_data else set())))
+                            | ({"data"} if g.uses_data else set())
+                            | ({"BusinessError"} if g.uses_business else set())
+                            | ({"SkipItem"} if "except SkipItem" in "\n".join(lines) else set())))
     head = [f'"""{task_name}: {"화면 시연 녹화로" if mode == "record" else "말로 지시하며 한 단계씩 실행해서"} 만든 과제 (a360studio {__version__}).',
             "",
             f"대상: {', '.join(used) or '(없음)'}  ({' + '.join(kinds) or '없음'})",
@@ -371,12 +497,12 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
     return "\n".join(head + lines) + "\n", inputs, todos
 
 
-def _step_line(num: int, name: str, in_loop: bool) -> str:
-    """with step("3. 이름"): 줄. 반복 안이면 몇 번째 줄인지 이름에 넣는다 (어느 줄에서 멈췄는지 보이게)."""
+def _step_name(num: int, name: str, in_loop: bool) -> str:
+    """단계 이름을 코드 글자로: "3. 이름". 반복 안이면 몇 번째 줄인지 넣는다 (어느 줄에서 멈췄는지 보이게)."""
     if not in_loop:
-        return f"with step({f'{num}. {name}'!r}):"
+        return repr(f"{num}. {name}")
     safe = f"{num}. {name}".replace("{", "{{").replace("}", "}}")
-    return "with step(f" + repr(safe + " (줄 {n})") + "):"
+    return "f" + repr(safe + " (줄 {n})")
 
 
 def _path_literal(path: str) -> str:
@@ -418,6 +544,7 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
         elif a.get("do") == "goto":
             cur_url = a["url"]
 
+    g.names = [nm for nm, _ in groups]
     emit('with step("브라우저 열기"):', 1)
     emit("page = web.open(ctx, START_URL, selectors=selectors)", 2)
     cur_url = b.start_url or ""
@@ -427,12 +554,13 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
         if opening:
             for ln in opening:
                 emit(ln, 1)
-            in_loop, depth = True, 1
-        cond = g.cond(name, lambda key: "page")
-        if cond:
-            emit(cond, 1)
-            depth += 1
-        emit(_step_line(n, name, in_loop), 1)
+            in_loop, depth = True, g.loop_depth
+        extra = 0
+        for text, nest in g.step_open(n, name, in_loop, lambda key: "page", acts):
+            emit(text, 1)
+            if nest:
+                depth += 1
+                extra += 1
         for a in acts:
             do, key = a["do"], a.get("key")
             code = g.lines(a, "page", sys_name)
@@ -456,10 +584,12 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
             if a.get("url_after") and a["url_after"].split("#")[0] != cur_url.split("#")[0]:
                 emit(f"page.expect(url={_url_part(a['url_after'], cur_url)!r})  # 기대한 화면으로 넘어갔는지")
                 cur_url = a["url_after"]
-        if cond:
-            depth -= 1
+        depth -= extra
         if in_loop and g.loop_close(name):
-            in_loop, depth = False, 0
+            depth = 0
+            for ln in g.loop_end():
+                emit(ln, 1)
+            in_loop = False
             emit('values["줄_수"] = len(rows)', 1)
             g.uses_values = True
     if not b.actions:
@@ -478,7 +608,9 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
             '"""',
             "from pathlib import Path",
             "",
-            "from a360kit import data, step, task, web" if g.uses_data else "from a360kit import step, task, web",
+            "from a360kit import " + ", ".join(sorted({"step", "task", "web"} | ({"data"} if g.uses_data else set())
+                                                         | ({"BusinessError"} if g.uses_business else set())
+                                                         | ({"SkipItem"} if "except SkipItem" in "\n".join(lines) else set()))),
             "from a360kit.selectors import FileSelectorProvider",
             "",
             f"START_URL = {(b.start_url or 'about:blank')!r}",

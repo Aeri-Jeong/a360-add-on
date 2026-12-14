@@ -255,7 +255,7 @@ class Workshop:
         for ev in self.s.events:
             if ev.get("step") == old:
                 ev["step"] = new
-        for box in (self.plan.get("conds") or {},):
+        for box in (self.plan.get("conds") or {}, self.plan.get("errors") or {}):
             if old in box:
                 box[new] = box.pop(old)
         lp = self.plan.get("loop") or {}

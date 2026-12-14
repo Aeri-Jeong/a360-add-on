@@ -101,3 +101,42 @@ def run(ctx, inputs):
     out = tmp_path / "out.json"
     execute(script, _input(tmp_path), out)
     assert "pw" not in json.loads(out.read_text(encoding="utf-8"))["result"]["r"]
+
+
+def test_step_attempts_retry_skip_and_next_item(tmp_path, monkeypatch):
+    """실패하면 다시 시도, 그래도 안 되면 건너뛰기 / 다음 건으로. 업무 오류는 다시 시도하지 않는다."""
+    monkeypatch.setenv("A360KIT_RETRY_WAIT_S", "0")
+    script = _write(tmp_path / "main.py", """
+from a360kit import BusinessError, SkipItem, data, step, task
+
+@task
+def run(ctx, inputs):
+    calls = {"flaky": 0, "biz": 0}
+    for attempt in step.attempts("1. 가끔 실패", retries=2, on_fail="stop"):
+        with attempt:
+            calls["flaky"] += 1
+            if calls["flaky"] < 3:
+                raise RuntimeError("일시 오류")
+    for attempt in step.attempts("2. 늘 실패", retries=1, on_fail="skip"):
+        with attempt:
+            raise RuntimeError("안 됨")
+    skipped = []
+    for n in (1, 2, 3):
+        try:
+            for attempt in step.attempts(f"3. 건마다 (줄 {n})", retries=3, on_fail="next"):
+                with attempt:
+                    calls["biz"] += 1
+                    if n == 2:
+                        raise BusinessError("조회 결과 없음")
+        except SkipItem:
+            skipped.append(n)
+    return {"calls": calls, "skipped": skipped, "num": data.number("1,250,000원")}
+""")
+    out = tmp_path / "out.json"
+    assert execute(script, _input(tmp_path), out) == EXIT_OK
+    res = json.loads(out.read_text(encoding="utf-8"))
+    assert res["result"] == {"calls": {"flaky": 3, "biz": 3}, "skipped": [2], "num": 1250000.0}
+    got = [(s["name"], s["status"]) for s in res["steps"]]
+    assert got == [("1. 가끔 실패", "failed"), ("1. 가끔 실패 (다시 시도 1)", "failed"), ("1. 가끔 실패 (다시 시도 2)", "success"),
+                   ("2. 늘 실패", "failed"), ("2. 늘 실패 (다시 시도 1)", "skipped"),
+                   ("3. 건마다 (줄 1)", "success"), ("3. 건마다 (줄 2)", "skipped"), ("3. 건마다 (줄 3)", "success")]

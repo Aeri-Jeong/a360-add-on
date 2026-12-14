@@ -92,3 +92,15 @@ def write_rows(path: str | Path, rows: list[dict[str, Any]]) -> str:
         w.writeheader()
         w.writerows(rows)
     return str(p)
+
+
+def number(value) -> float:
+    """화면에서 읽은 글자를 숫자로: "1,250,000원" -> 1250000.0. 숫자가 없으면 BusinessError."""
+    import re
+
+    from .errors import BusinessError
+
+    m = re.search(r"-?\d[\d,]*(?:\.\d+)?", str(value if value is not None else ""))
+    if not m:
+        raise BusinessError(f"숫자로 읽을 수 없는 값입니다 (글자 수 {len(str(value or ''))})", code="NOT_A_NUMBER")
+    return float(m.group(0).replace(",", ""))

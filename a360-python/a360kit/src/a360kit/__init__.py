@@ -12,8 +12,8 @@
 """
 from .context import TaskContext
 from .errors import BusinessError, ContractError, DryRunStop, ScreenMismatchError
-from .step import step
+from .step import SkipItem, step
 from .task import task
 
-__all__ = ["task", "step", "TaskContext", "BusinessError", "ContractError", "DryRunStop", "ScreenMismatchError"]
+__all__ = ["task", "step", "TaskContext", "BusinessError", "ContractError", "DryRunStop", "ScreenMismatchError", "SkipItem"]
 __version__ = "0.1.0"

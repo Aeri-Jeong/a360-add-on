@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .context import TaskContext
-from .errors import ScreenMismatchError, stop_before_critical
+from .errors import BusinessError, ScreenMismatchError, stop_before_critical
 from .selectors import SelectorProvider, to_playwright
 
 # 셀렉터 저장소 키 형식: 시스템.화면.요소 (예: ERP.login.user_id)
@@ -263,6 +263,32 @@ class Page:
             """el => { const t = el.closest('table');
                       if (!t) return [[(el.innerText || '').trim()]];
                       return Array.from(t.rows).map(r => Array.from(r.cells).map(c => (c.innerText || '').trim())); }""")
+
+    def cell(self, key: str, match_col: str | int, match_value: str, timeout_ms: int | None = None) -> str:
+        """표에서 줄을 찾아 읽는다: match_col 열(제목 글자 또는 왼쪽부터 번호)이 match_value인 줄의, key와 같은 열의 칸.
+
+        key는 읽고 싶은 열의 아무 칸이면 된다 (녹화 때 누른 칸). 줄 순서가 바뀌어도 내용으로 찾는다.
+        맞는 줄이 없으면 BusinessError(ROW_NOT_FOUND).
+        """
+        got = self.locate(key, timeout_ms=timeout_ms).evaluate(
+            """(el, a) => { const td = el.closest('td,th'); const t = el.closest('table');
+                  if (!td || !t) return {err: 'table'};
+                  const rows = Array.from(t.rows); const ci = td.cellIndex;
+                  const norm = (c) => ((c && c.innerText) || '').trim();
+                  let mi = -1;
+                  if (typeof a.col === 'number') mi = a.col - 1;
+                  else for (const r of rows) { const i = Array.from(r.cells).findIndex(c => norm(c) === a.col); if (i >= 0) { mi = i; break; } }
+                  if (mi < 0) return {err: 'col'};
+                  for (const r of rows) { if (r.cells[mi] && norm(r.cells[mi]) === a.value && r.cells[ci]) return {text: norm(r.cells[ci])}; }
+                  return {err: 'row'}; }""",
+            {"col": match_col if isinstance(match_col, int) else str(match_col).strip(), "value": str(match_value).strip()})
+        if got.get("err") == "table":
+            raise ScreenMismatchError(f"표 안의 칸이 아닙니다: {key}")
+        if got.get("err") == "col":
+            raise ScreenMismatchError(f"표에 '{match_col}' 열이 없습니다: {key}")
+        if got.get("err"):
+            raise BusinessError(f"표에서 '{match_col}' 열이 찾는 값과 같은 줄이 없습니다: {key}", code="ROW_NOT_FOUND")
+        return got["text"]
 
     def download(self, key: str, save_dir: str | Path | None = None, timeout_ms: int | None = None,
                  critical: bool = False) -> str:

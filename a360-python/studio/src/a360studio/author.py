@@ -45,6 +45,9 @@ API_GUIDE = """a360kit 과제 코드 규칙 (반드시 지킨다)
   새창 = page.click_popup(키)  # 누르면 새 창이 열릴 때. 새창.click(키) 처럼 page와 같이 쓴다
   요소가 iframe 안에 있어도 키만 쓰면 된다 (셀렉터에 iframe 정보가 들어 있다).
 - 화면에서 읽은 값은 values["이름"]에 담고 return {"status": "done", **values} 로 돌려준다 (지금 코드에 values가 있으면 그대로 쓴다).
+- 실패하면 다시 시도하는 단계: for attempt in step.attempts("3. 조회", retries=2, on_fail="stop"): 다음 줄에 with attempt: 를 쓰고 그 안에 조작을 넣는다. on_fail은 "stop" 멈춤, "skip" 이 단계만 건너뜀, "next" 이 건은 그만두고 다음 건(반복 안에서만. 반복문 안을 try: ... except SkipItem: 으로 감싼다. from a360kit import SkipItem). 제출, 결재 단계에는 다시 시도를 걸지 않는다.
+- 표에서 줄을 찾아 읽기: page.cell(키, "기준 열 제목", 찾을 값) -> 그 줄에서 키와 같은 열의 글자. 맞는 줄이 없으면 BusinessError.
+- 읽은 글자를 숫자로: data.number("1,250,000원") -> 1250000.0
 - 엑셀이나 CSV의 줄마다 반복: from a360kit import data 후 for n, row in enumerate(data.read_rows(inputs["excel_path"]), 1): ... row["열 제목"]. 반복 안의 step 이름에는 f"... (줄 {n})"처럼 줄 번호를 넣는다.
   page.wait_for_load_state(), page.goto(주소) 등 Playwright Page 기능도 그대로 쓸 수 있다
 - 입력값은 inputs["이름"] 또는 inputs.get("이름", 기본값). 로그인 ID와 비밀번호는 ctx.secret("시스템").user / .password. 값을 코드에 적지 않는다.

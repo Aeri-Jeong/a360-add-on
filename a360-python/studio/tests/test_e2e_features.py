@@ -337,9 +337,44 @@ def test_values_plan_steps_and_hosts_in_app_screen(eng, site, tmp_path):
         page.fill("#loopPath", str(csv))
         page.click("#btnHeaders")
         page.wait_for_function("document.querySelector('#loopCols').textContent.includes('거래처')")
-        page.select_option("#loopFrom", "전표 입력"); page.select_option("#loopTo", "전표 입력")
-        page.click("#btnLoopSet")
-        page.wait_for_function("document.querySelector('#loopCols').textContent.length > 0 && !document.querySelector('#btnLoopOff').hidden")
+        # 단계를 누르면 세 가지 질문이 나온다: 언제 진행하나요 / 반복하나요 / 문제가 생기면
+        box = page.locator("#stepRules details.stepq[data-group='전표 입력']")
+        box.locator("summary").click()
+        box.locator("select[data-loop]").select_option("rows")
+        page.wait_for_function("document.querySelector(\"#stepRules details[data-group='전표 입력'] summary\").textContent.includes('반복 시작')")
+        box.locator("input[data-loopmax]").fill("50")
+        box.locator("input[data-loopmax]").press("Tab")
+        page.wait_for_function("document.querySelector(\"#stepRules details[data-group='전표 입력'] input[data-loopmax]\").value === '50'")
+        box.locator("select[data-when]").select_option("value")
+        box.locator("select[data-var]").select_option("금액")
+        box.locator("input[data-val]").fill("1,000")
+        box.locator("input[data-val]").press("Tab")
+        box.locator("select[data-op]").select_option("ge")
+        box.locator("select[data-else]").select_option("next")
+        box.locator("select[data-retries]").select_option("2")
+        page.wait_for_function("document.querySelector(\"#stepRules details[data-group='전표 입력'] summary\").textContent.includes('다시 시도 2번')")
+        assert box.locator(".warn-line").count() == 1  # 되돌릴 수 없는 버튼이 있는 단계에 다시 시도를 걸면 알려 준다
+        plan = eng.snapshot()["result"]["plan"]
+        assert plan["loop"]["max"] == 50 and plan["conds"]["전표 입력"] == {"when": "value", "var": "금액", "op": "ge", "value": "1,000", "else": "next"}
+        assert plan["errors"]["전표 입력"] == {"retries": 2, "action": "stop"}
+        page.screenshot(path=str(shots / "13_단계마다_정하기.png"), full_page=True)
+        box.locator("select[data-retries]").select_option("0")
+        box.locator("select[data-when]").select_option("")
+        page.wait_for_function("!document.querySelector(\"#stepRules details[data-group='전표 입력'] summary\").textContent.includes('조건')")
+        # 값 읽기를 '표에서 줄을 찾아서'로
+        rrow = page.locator("#valueRows .vrow", has_text="값 읽기").first
+        rrow.locator("select[data-what]").select_option("row")
+        page.wait_for_selector("#valueRows .vrow.sub input[data-mcol]")
+        page.fill("#valueRows .vrow.sub input[data-mcol]", "문서")
+        page.press("#valueRows .vrow.sub input[data-mcol]", "Tab")  # 칸을 벗어나면 저장된다
+        read_match = lambda: next(a for a in eng.snapshot()["result"]["actions"] if a["do"] == "read")["match"]  # noqa: E731
+        for _ in range(100):
+            if read_match() == {"col": "문서", "src": {"type": "input"}}:
+                break
+            page.wait_for_timeout(50)
+        assert read_match() == {"col": "문서", "src": {"type": "input"}}
+        page.locator("#valueRows .vrow", has_text="값 읽기").first.locator("select[data-what]").select_option("text")
+        page.wait_for_function("!document.querySelector('#valueRows .vrow.sub')")
         row = page.locator("#valueRows .vrow", has_text="거래처 <-")
         row.locator("select[data-src]").select_option("row")
         row.locator("select[data-srcname]").select_option("거래처")

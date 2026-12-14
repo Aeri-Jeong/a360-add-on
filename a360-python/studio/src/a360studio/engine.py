@@ -496,7 +496,7 @@ class Engine:
         groups = codegen.action_groups(bld, targets)
         res["actions"] = [{"id": a["id"], "do": a["do"], "text": action_text(a, bld.selectors, multi), "group": g,
                            "src": a.get("src") or ({"type": "secret"} if a.get("secret") else {"type": "input"}),
-                           "critical": bool(a.get("critical")), "var": a.get("var"), "what": a.get("what"),
+                           "critical": bool(a.get("critical")), "var": a.get("var"), "what": a.get("what"), "match": a.get("match"),
                            "value": a.get("value") if not a.get("secret") else None}
                           for a, g in zip(bld.actions, groups) if a.get("id") and g is not None]
         res["groups"] = codegen.group_names(bld, targets)
@@ -530,21 +530,56 @@ class Engine:
         for k in ("var", "what"):
             if b.get(k):
                 e[k] = str(b[k]).strip()
+        if "match" in b:
+            m = b["match"]
+            if m and str(m.get("col") or "").strip():
+                src = {k: (m.get("src") or {}).get(k) for k in ("type", "name", "value") if (m.get("src") or {}).get(k) not in (None, "")}
+                if src.get("type") not in ("input", "fixed", "var", "row"):
+                    src = {"type": "input"}
+                e["match"] = {"col": str(m["col"]).strip(), "src": src}
+            else:
+                e["match"] = None
         self.work.edits[aid] = e
         self._publish(dirty=True)
 
     def cmd_set_plan(self, b: dict[str, Any]) -> None:
-        """반복(엑셀 줄마다)과 단계 조건을 정한다. {loop: {from, to, input, sample} | None, conds: {단계: {when, key}}}"""
+        """단계마다 정한 것: 언제 진행하나(조건), 반복하나(엑셀 줄마다), 문제가 생기면(다시 시도, 건너뛰기).
+
+        {loop: {from, to, input, sample, max} | None,
+         conds: {단계: {when: exists | missing | value, key, var, op, value, else: skip | stop | next}},
+         errors: {단계: {retries: 0~3, action: stop | skip | next}}}
+        """
         self._need_work()
         if "loop" in b:
             lp = b["loop"]
             if lp and lp.get("from"):
-                self.work.plan["loop"] = {k: lp.get(k) for k in ("from", "to", "input", "sample") if lp.get(k)}
+                self.work.plan["loop"] = {k: lp.get(k) for k in ("from", "to", "input", "sample", "max") if lp.get(k)}
             else:
                 self.work.plan.pop("loop", None)
         if "conds" in b:
-            self.work.plan["conds"] = {name: {"when": c.get("when"), "key": c.get("key")}
-                                       for name, c in (b["conds"] or {}).items() if c and c.get("key") and c.get("when") in ("exists", "missing")}
+            out: dict[str, Any] = {}
+            for name, c in (b["conds"] or {}).items():
+                if not c:
+                    continue
+                other = c.get("else") if c.get("else") in ("skip", "stop", "next") else "skip"
+                if c.get("when") in ("exists", "missing") and c.get("key"):
+                    out[name] = {"when": c["when"], "key": c["key"], "else": other}
+                elif c.get("when") == "value" and c.get("var"):
+                    out[name] = {"when": "value", "var": str(c["var"]), "else": other,
+                                 "op": c.get("op") if c.get("op") in ("eq", "ne", "contains", "ge", "le") else "eq",
+                                 "value": str(c.get("value") if c.get("value") is not None else "")}
+            self.work.plan["conds"] = out
+        if "errors" in b:
+            errs: dict[str, Any] = {}
+            for name, e in (b["errors"] or {}).items():
+                try:
+                    retries = max(0, min(int((e or {}).get("retries") or 0), 3))
+                except (TypeError, ValueError):
+                    retries = 0
+                action = (e or {}).get("action") if (e or {}).get("action") in ("stop", "skip", "next") else "stop"
+                if retries or action != "stop":
+                    errs[name] = {"retries": retries, "action": action}
+            self.work.plan["errors"] = errs
         self._publish(dirty=True)
 
     def cmd_excel_headers(self, b: dict[str, Any]) -> None:

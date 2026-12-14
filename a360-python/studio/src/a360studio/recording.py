@@ -299,6 +299,8 @@ class Builder:
             if a["do"] == "read":
                 a["var"] = (e.get("var") or a["var"]).strip() or a["var"]
                 a["what"] = e.get("what") or a["what"]
+                if "match" in e:  # 표에서 줄을 찾아 읽기: {"col": 열 제목 또는 번호, "src": 찾을 값의 출처}
+                    a["match"] = dict(e["match"]) if e["match"] else None
         self.actions = [a for a in self.actions if not (edits.get(a.get("id") or "") or {}).get("drop")]
 
 

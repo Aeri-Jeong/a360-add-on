@@ -176,15 +176,14 @@
     </details>
 
     <details class="card" id="cardPlanEdit">
-      <summary><b>반복과 조건</b> <small>엑셀 줄마다 반복, 요소가 보일 때만 실행</small></summary>
+      <summary><b>단계마다 정하기</b> <small>언제 진행하나, 반복하나, 문제가 생기면</small></summary>
       <div class="plan-edit">
-        <label>엑셀 또는 CSV 파일 <small>첫 줄이 제목인 파일. 시험 실행에도 이 파일을 씁니다</small><input id="loopPath" placeholder="C:\자료\거래처.xlsx"></label>
+        <p class="muted small">단계를 누르면 세 가지를 고를 수 있습니다. 고른 대로 코드가 만들어집니다 (LLM을 쓰지 않습니다).</p>
+        <div id="stepRules"></div>
+        <h4>반복에 쓸 엑셀 또는 CSV 파일</h4>
+        <label><small>첫 줄이 제목인 파일. 시험 실행에도 이 파일을 씁니다</small><input id="loopPath" placeholder="C:\자료\거래처.xlsx"></label>
         <button class="ghost sm" id="btnHeaders">제목 줄 읽기</button> <span class="muted small" id="loopCols"></span>
-        <div class="row2"><label>반복 시작 단계<select id="loopFrom"></select></label><label>반복 끝 단계<select id="loopTo"></select></label></div>
-        <div class="row"><button class="primary sm" id="btnLoopSet">반복 적용</button><button class="ghost sm" id="btnLoopOff">반복 없애기</button></div>
-        <p class="muted small">반복을 적용한 뒤 위 '값 정하기'에서 칸마다 '엑셀 열'을 고르면 그 열의 값이 줄마다 들어갑니다.</p>
-        <h4>단계 조건</h4>
-        <div id="condRows"></div>
+        <p class="muted small">반복을 정한 뒤 위 '값 정하기'에서 칸마다 '엑셀 열'을 고르면 그 열의 값이 줄마다 들어갑니다.</p>
       </div>
     </details>
 

@@ -256,12 +256,22 @@
     $("valueRows").innerHTML = rows.map((a) => {
       let head = "";
       if (a.group !== group) { group = a.group; head = `<div class="vgroup">${esc(group)}</div>`; }
-      let ctl = "";
+      let ctl = "", sub = "";
       if (a.do === "click") {
         ctl = `<label class="check-line"><input type="checkbox" data-crit="${esc(a.id)}" ${a.critical ? "checked" : ""}> 되돌릴 수 없는 버튼 <small>시험 실행 때 누르기 직전에 멈춥니다</small></label>`;
       } else if (a.do === "read") {
         ctl = `<input data-var="${esc(a.id)}" value="${esc(a.var || "")}" placeholder="이름 (예: 금액)" title="읽은 값의 이름. bot에 돌려주는 결과의 이름이기도 합니다">
-          <select data-what="${esc(a.id)}"><option value="text" ${a.what !== "table" ? "selected" : ""}>글자</option><option value="table" ${a.what === "table" ? "selected" : ""}>표 전체</option></select>`;
+          <select data-what="${esc(a.id)}"><option value="text" ${a.what !== "table" && !a.match ? "selected" : ""}>글자 (누른 자리)</option><option value="row" ${a.what !== "table" && a.match ? "selected" : ""}>표에서 줄을 찾아서</option><option value="table" ${a.what === "table" ? "selected" : ""}>표 전체</option></select>`;
+        if (a.what !== "table" && a.match) {
+          const ms = a.match.src || {}, mt = ms.type || "input";
+          const pool = mt === "var" ? (r.vars || []) : mt === "row" ? cols : null;
+          sub = `<div class="vrow sub" data-mid="${esc(a.id)}"><span class="vt">└ 어느 줄을 읽을까요?</span><span class="vc">
+            <input data-mcol value="${esc(a.match.col || "")}" placeholder="기준 열 제목 (예: 문서번호)" title="표의 열 제목 글자, 또는 왼쪽부터 몇 번째 열인지 숫자">
+            <select data-msrc>${["input", "fixed", "var", "row"].map((k) => `<option value="${k}" ${k === mt ? "selected" : ""}>${SRC_LABEL[k]}</option>`).join("")}</select>
+            ${pool && pool.length ? `<select data-mname><option value="">(고르기)</option>${pool.map((v) => `<option ${v === ms.name ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>`
+              : mt === "fixed" ? `<input data-mval value="${esc(ms.value ?? "")}" placeholder="찾을 값">`
+              : `<input data-mname value="${esc(ms.name || "")}" placeholder="${mt === "input" ? "입력 이름 (비우면 match_value)" : "이름"}">`}</span></div>`;
+        }
       } else {
         const t = (a.src && a.src.type) || "input";
         const opts = Object.keys(SRC_LABEL).filter((k) => a.do !== "upload" || k !== "secret")
@@ -275,7 +285,7 @@
         else if (t === "input") extra = `<input data-srcname="${esc(a.id)}" value="${esc(a.src.name || "")}" placeholder="입력 이름 (비우면 자동)" pattern="[A-Za-z_][A-Za-z0-9_]*" title="bot이 넘겨줄 입력의 이름 (영어)">`;
         ctl = `<select data-src="${esc(a.id)}">${opts}</select>${extra}`;
       }
-      return `${head}<div class="vrow" data-id="${esc(a.id)}"><span class="vt" title="${esc(a.id)}">${esc(a.text)}</span><span class="vc">${ctl}</span></div>`;
+      return `${head}<div class="vrow" data-id="${esc(a.id)}"><span class="vt" title="${esc(a.id)}">${esc(a.text)}</span><span class="vc">${ctl}</span></div>${sub}`;
     }).join("") || `<p class="muted">정할 값이 없습니다.</p>`;
   }
   function sendSrc(id) {
@@ -299,48 +309,112 @@
     const t = ev.target;
     if (t.dataset.crit) cmd("set_edit", { id: t.dataset.crit, critical: t.checked });
     else if (t.dataset.var) cmd("set_edit", { id: t.dataset.var, var: t.value.trim() });
-    else if (t.dataset.what) cmd("set_edit", { id: t.dataset.what, what: t.value });
+    else if (t.dataset.what) {
+      if (t.value === "row") cmd("set_edit", { id: t.dataset.what, what: "text", match: { col: "1", src: { type: "input" } } });
+      else cmd("set_edit", { id: t.dataset.what, what: t.value, match: null });
+    } else if (t.closest("[data-mid]")) {
+      const row = t.closest("[data-mid]"), type = row.querySelector("[data-msrc]").value;
+      const src = { type };
+      if (!t.matches("[data-msrc]")) {
+        src.name = row.querySelector("[data-mname]")?.value.trim() || "";
+        src.value = row.querySelector("[data-mval]")?.value ?? "";
+      }
+      cmd("set_edit", { id: row.dataset.mid, match: { col: row.querySelector("[data-mcol]").value.trim() || "1", src } });
+    }
     else if (t.dataset.src || t.dataset.srcname || t.dataset.srcval) sendSrc(t.dataset.src || t.dataset.srcname || t.dataset.srcval);
   });
 
-  // ---- 반복과 조건 -----------------------------------------------------------------
+  // ---- 단계마다 정하기: 언제 진행하나, 반복하나, 문제가 생기면 --------------------------
   let planEditKey = "";
+  const OPS = { eq: "같을 때", ne: "다를 때", contains: "들어 있을 때", ge: "이상일 때 (숫자)", le: "이하일 때 (숫자)" };
+  const sel = (attr, opts, cur) => `<select ${attr}>${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(cur ?? "") ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+  function loopRange(r) {
+    const lp = (r.plan || {}).loop || {}, g = r.groups || [];
+    const i = g.indexOf(lp.from);
+    if (i < 0) return [-1, -1];
+    return [i, Math.max(i, g.indexOf(lp.to || lp.from))];
+  }
+  function ruleSummary(r, g, i) {
+    const plan = r.plan || {}, c = (plan.conds || {})[g], e = (plan.errors || {})[g], [li, lj] = loopRange(r);
+    const out = [];
+    if (c) out.push("조건");
+    if (i === li) out.push("반복 시작"); else if (i > li && i <= lj) out.push("반복 안");
+    if (e) out.push(e.retries ? `다시 시도 ${e.retries}번` : "실패 처리");
+    return out.join(" · ");
+  }
   function renderPlanEdit() {
     const r = S.result, plan = r.plan || {}, lp = plan.loop || {};
-    const key = JSON.stringify([r.groups, plan, r.keys, S.excel]);
+    const key = JSON.stringify([r.groups, plan, r.keys, r.vars, r.actions, S.excel]);
     if (key === planEditKey) return;
     planEditKey = key;
-    const opt = (sel) => (r.groups || []).map((g) => `<option ${g === sel ? "selected" : ""}>${esc(g)}</option>`).join("");
-    $("loopFrom").innerHTML = opt(lp.from);
-    $("loopTo").innerHTML = opt(lp.to || lp.from);
     if (document.activeElement !== $("loopPath")) $("loopPath").value = (S.excel && S.excel.path) || lp.sample || $("loopPath").value || "";
-    $("loopCols").textContent = S.excel ? (S.excel.error ? "읽지 못했습니다: " + S.excel.error : "열: " + (S.excel.columns || []).join(", "))
-      : lp.from ? `지금 '${lp.from}'부터 '${lp.to || lp.from}'까지 줄마다 반복합니다` : "";
-    $("btnLoopOff").hidden = !lp.from;
-    const conds = plan.conds || {};
-    const keyOpts = (sel) => `<option value="">(요소 고르기)</option>` + (r.keys || []).map((k) => `<option value="${esc(k.key)}" ${k.key === sel ? "selected" : ""}>${esc(k.text)} · ${esc(k.key)}</option>`).join("");
-    $("condRows").innerHTML = (r.groups || []).map((g) => {
-      const c = conds[g] || {};
-      return `<div class="vrow" data-group="${esc(g)}"><span class="vt">${esc(g)}</span><span class="vc">
-        <select data-when><option value="">항상 실행</option><option value="exists" ${c.when === "exists" ? "selected" : ""}>이 요소가 보일 때만</option><option value="missing" ${c.when === "missing" ? "selected" : ""}>이 요소가 안 보일 때만</option></select>
-        <select data-key ${c.when ? "" : "hidden"}>${keyOpts(c.key)}</select></span></div>`;
-    }).join("");
+    $("loopCols").textContent = S.excel ? (S.excel.error ? "읽지 못했습니다: " + S.excel.error : "열: " + (S.excel.columns || []).join(", ")) : "";
+    const groups = r.groups || [], conds = plan.conds || {}, errs = plan.errors || {}, [li, lj] = loopRange(r);
+    const open = new Set([...document.querySelectorAll("#stepRules details[open]")].map((d) => d.dataset.group));
+    const keyOpts = [["", "(요소 고르기)"]].concat((r.keys || []).map((k) => [k.key, `${k.text} · ${k.key}`]));
+    const varOpts = [["", "(읽은 값 고르기)"]].concat((r.vars || []).map((v) => [v, v]));
+    $("stepRules").innerHTML = groups.map((g, i) => {
+      const c = conds[g] || {}, e = errs[g] || {}, inLoop = i >= li && i <= lj && li >= 0;
+      const crit = (r.actions || []).some((a) => a.group === g && a.critical);
+      const elseOpts = [["skip", "이 단계만 건너뛰기"], ["stop", "과제를 멈추기 (업무 오류)"]].concat(inLoop ? [["next", "이 건은 그만두고 다음 건으로"]] : []);
+      const actOpts = [["stop", "멈춤"], ["skip", "이 단계만 건너뜀"]].concat(inLoop ? [["next", "이 건은 그만두고 다음 건으로"]] : []);
+      let loopQ;
+      if (i > li && i <= lj) loopQ = `<span class="muted small">'${esc(lp.from)}' 단계에서 시작한 반복 안에 있습니다.</span>`;
+      else loopQ = sel("data-loop", [["", "한 번만"], ["rows", "여러 건을 하나씩 (엑셀 줄마다)"]], i === li ? "rows" : "") +
+        `<span data-loopbox ${i === li ? "" : "hidden"}>이 단계부터 ${sel("data-loopto", groups.slice(i).map((x) => [x, x]), lp.to || lp.from)} 까지 묶어서, 한 번에 최대
+         <input data-loopmax type="number" min="0" max="100000" value="${esc(i === li ? lp.max || "" : "")}" placeholder="전부"> 건</span>`;
+      return `<details class="stepq" data-group="${esc(g)}" ${open.has(g) ? "open" : ""}>
+        <summary><b>${i + 1}. ${esc(g)}</b> <small>${esc(ruleSummary(r, g, i))}</small></summary>
+        <div class="q"><b>언제 진행하나요?</b><div class="qa">
+          ${sel("data-when", [["", "항상"], ["value", "읽은 값이 조건에 맞을 때만"], ["exists", "이 요소가 보일 때만"], ["missing", "이 요소가 안 보일 때만"]], c.when)}
+          <span data-keybox ${c.when === "exists" || c.when === "missing" ? "" : "hidden"}>${sel("data-key", keyOpts, c.key)}</span>
+          <span data-valbox ${c.when === "value" ? "" : "hidden"}>${sel("data-var", varOpts, c.var)} 이(가)
+            <input data-val value="${esc(c.value ?? "")}" placeholder="비교할 값 (예: PASS)"> ${sel("data-op", Object.entries(OPS), c.op || "eq")}</span>
+          <span data-elsebox ${c.when ? "" : "hidden"}>아니면 ${sel("data-else", elseOpts, c.else || "skip")}</span></div></div>
+        <div class="q"><b>반복하나요?</b><div class="qa">${loopQ}</div></div>
+        <div class="q"><b>문제가 생기면?</b><div class="qa">다시 시도 ${sel("data-retries", [0, 1, 2, 3].map((n) => [n, n + "번"]), e.retries || 0)}
+          그래도 안 되면 ${sel("data-action", actOpts, e.action || "stop")}
+          ${crit && e.retries ? `<span class="warn-line">이 단계에는 되돌릴 수 없는 버튼이 있습니다. 다시 시도하면 같은 제출이 두 번 될 수 있습니다.</span>` : ""}</div></div>
+      </details>`;
+    }).join("") || `<p class="muted">단계가 없습니다.</p>`;
   }
   $("btnHeaders").onclick = () => cmd("excel_headers", { path: $("loopPath").value });
-  $("btnLoopSet").onclick = () => {
-    if (!$("loopPath").value.trim()) return toast("엑셀 또는 CSV 파일 경로를 넣어 주세요", "error");
-    cmd("set_plan", { loop: { from: $("loopFrom").value, to: $("loopTo").value, input: "excel_path", sample: $("loopPath").value.trim().replace(/^"|"$/g, "") } });
-    if (!S.excel) cmd("excel_headers", { path: $("loopPath").value });
-  };
-  $("btnLoopOff").onclick = () => cmd("set_plan", { loop: null });
-  $("condRows").addEventListener("change", (ev) => {
-    const row = ev.target.closest(".vrow");
-    const when = row.querySelector("[data-when]").value, keySel = row.querySelector("[data-key]");
-    keySel.hidden = !when;
-    const conds = Object.assign({}, (S.result.plan || {}).conds || {});
-    if (!when) delete conds[row.dataset.group];
-    else if (keySel.value) conds[row.dataset.group] = { when, key: keySel.value };
-    else return;
+  $("stepRules").addEventListener("change", (ev) => {
+    const box = ev.target.closest("details.stepq");
+    if (!box) return;
+    const g = box.dataset.group, q = (s) => box.querySelector(s), plan = S.result.plan || {};
+    const t = ev.target;
+    if (t.matches("[data-loop],[data-loopto],[data-loopmax]")) {
+      if (!q("[data-loop]").value) return cmd("set_plan", { loop: null });
+      const path = $("loopPath").value.trim().replace(/^"|"$/g, "");
+      if (!path) {
+        q("[data-loop]").value = "";
+        $("loopPath").focus();
+        return toast("먼저 아래 '반복에 쓸 엑셀 또는 CSV 파일'에 파일 경로를 넣어 주세요", "error");
+      }
+      q("[data-loopbox]").hidden = false;
+      cmd("set_plan", { loop: { from: g, to: q("[data-loopto]").value || g, input: "excel_path", sample: path, max: parseInt(q("[data-loopmax]").value, 10) || 0 } });
+      if (!S.excel) cmd("excel_headers", { path });
+      return;
+    }
+    if (t.matches("[data-retries],[data-action]")) {
+      const errors = Object.assign({}, plan.errors || {});
+      errors[g] = { retries: parseInt(q("[data-retries]").value, 10) || 0, action: q("[data-action]").value };
+      return cmd("set_plan", { errors });
+    }
+    const when = q("[data-when]").value;
+    q("[data-keybox]").hidden = !(when === "exists" || when === "missing");
+    q("[data-valbox]").hidden = when !== "value";
+    q("[data-elsebox]").hidden = !when;
+    const conds = Object.assign({}, plan.conds || {});
+    if (!when) delete conds[g];
+    else if (when === "value") {
+      if (!q("[data-var]").value) return;  // 읽은 값을 고를 때까지 기다린다
+      conds[g] = { when, var: q("[data-var]").value, op: q("[data-op]").value, value: q("[data-val]").value, else: q("[data-else]").value };
+    } else {
+      if (!q("[data-key]").value) return;
+      conds[g] = { when, key: q("[data-key]").value, else: q("[data-else]").value };
+    }
     cmd("set_plan", { conds });
   });
   $("btnRebuild").onclick = () => cmd("save");
