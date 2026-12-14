@@ -93,6 +93,7 @@
     if (!p) { show("home"); return; }
     if (S.result && (wantResult || !prev.result || prev.result.dir !== S.result.dir || prev.result.files?.["main.py"] !== S.result.files?.["main.py"])) {
       if (!prev.result || prev.result.dir !== S.result.dir) stage = 3;
+      builtSteps = JSON.stringify(S.steps || []);
       wantResult = false;
       renderResult(); show("result");
     } else if (view === "home") {
@@ -127,6 +128,7 @@
   });
 
   let autoEls = "";
+  let builtSteps = "";  // 지금 코드가 만들어질 때의 단계 (그 뒤로 단계가 바뀌었는지 보려고)
   function renderWork() {
     const rec = S.project.mode === "record";
     renderTargets(rec);
@@ -136,8 +138,10 @@
     $("panelGuide").hidden = rec || !live;
     $("btnUndo").hidden = recording;
     $("workBar").hidden = recording;
-    $("btnSave").textContent = S.result ? "코드 다시 만들기" : "코드 만들기";
-    $("saveHint").textContent = S.result ? "지금 단계로 main.py를 새로 만듭니다 (이전 코드는 .studio/history에 남습니다)" : "지금까지 쌓은 단계로 과제 폴더를 만듭니다";
+    const stepsChanged = !S.result || S.result.dirty || JSON.stringify(S.steps || []) !== builtSteps;
+    $("saveHint").textContent = !S.result ? "지금까지 만든 단계로 과제를 만들고 다음 화면으로 갑니다"
+      : stepsChanged ? "바뀐 단계로 코드를 새로 만들고 다음 화면으로 갑니다 (이전 코드는 .studio/history에 남습니다)" : "단계가 그대로라 코드는 건드리지 않고 다음 화면으로 갑니다";
+    $("panelClosed").hidden = rec ? recording : live;
     $("stepsTitle").textContent = recording ? "녹화된 조작" : "만든 단계";
     const list = $("stepList");
     if (recording) {
@@ -428,7 +432,7 @@
          <input data-loopmax type="number" min="0" max="100000" value="${esc(i === li ? lp.max || "" : "")}" placeholder="전부"> 건</span>`;
       return `<details class="stepq" data-group="${esc(g)}" ${closed.has(g) ? "" : "open"}>
         <summary><b>${i + 1}. ${esc(g)}</b> <small>${esc(ruleSummary(r, g, i))}</small></summary>
-        <div class="q"><b>이 단계에서 하는 일과 넣는 값</b> <button type="button" class="ghost xs" data-rename="${esc(g)}">단계 이름 바꾸기</button>
+        <div class="q"><b>이 단계에서 하는 일과 넣는 값</b>
           <div class="vals" data-vals="${esc(g)}"></div></div>
         <div class="q"><b>언제 진행하나요?</b><div class="qa">
           ${sel("data-when", [["", "항상"], ["value", "읽은 값이 조건에 맞을 때만"], ["exists", "이 요소가 보일 때만"], ["missing", "이 요소가 안 보일 때만"]], c.when)}
@@ -445,12 +449,6 @@
     valuesKey = "";  // 단계 칸을 새로 그렸으니 그 안의 값 줄도 다시 채운다
   }
   $("btnHeaders").onclick = () => cmd("excel_headers", { path: $("loopPath").value });
-  $("stepRules").addEventListener("click", (ev) => {
-    const b = ev.target.closest("button[data-rename]");
-    if (!b) return;
-    const name = prompt("단계의 새 이름 (무엇을 하는 단계인지 알 수 있게)", b.dataset.rename);
-    if (name && name.trim() && name.trim() !== b.dataset.rename) cmd("step_op", { op: "rename", name: b.dataset.rename, new: name.trim() });
-  });
   $("stepRules").addEventListener("change", (ev) => {
     const box = ev.target.closest("details.stepq");
     if (!box || ev.target.closest(".vrow")) return;  // 값 정하기 줄은 위에서 따로 받는다
@@ -490,7 +488,6 @@
     }
     cmd("set_plan", { conds });
   });
-  $("btnRebuild").onclick = () => cmd("save");
 
   // ---- 시험 입력값 -----------------------------------------------------------------
   function renderTestInputs() {
@@ -612,7 +609,11 @@
   $("btnPasteSend").onclick = () => cmd("paste_answer", { answer: $("pasteA").value });
   $("btnPasteCancel").onclick = () => cmd("cancel_plan");
   $("btnUndo").onclick = () => cmd("undo");
-  $("btnSave").onclick = () => cmd("save");
+  $("btnSave").onclick = () => {
+    const changed = !S.result || S.result.dirty || JSON.stringify(S.steps || []) !== builtSteps;
+    stage = 3;
+    if (changed) { wantResult = true; cmd("save"); } else show("result");
+  };
   $("btnShot").onclick = () => cmd("shot");
   $("btnEls").onclick = () => cmd("elements");
   $("elFilter").addEventListener("input", () => renderElements());
@@ -636,7 +637,7 @@
     else if (act === "secret") cmd("direct", { do: "fill", el, secret: true });
     else cmd("direct", { do: act, el, value: val });
   });
-  $("btnNew").onclick = () => { if (confirm("지금 과제를 닫고 새 과제를 시작할까요? 코드 만들기를 하지 않은 단계는 사라집니다.")) { cmd("close"); show("home"); } };
+  $("btnNew").onclick = () => { if (confirm("지금 과제를 닫고 새 과제를 시작할까요? '다음: 단계별 설정'을 누르지 않은 단계는 사라집니다.")) { cmd("close"); show("home"); } };
   $("fileTabs").addEventListener("click", (ev) => {
     const b = ev.target.closest("button[data-file]");
     if (b) { fileTab = b.dataset.file; renderResult(); }

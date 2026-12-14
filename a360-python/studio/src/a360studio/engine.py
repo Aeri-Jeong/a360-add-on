@@ -230,7 +230,7 @@ class Engine:
             return
         if s.closed:
             if self.state["phase"] not in ("done", "idle"):
-                self.note("대상(브라우저, 프로그램)이 모두 닫혔습니다. '코드 만들기'로 지금까지 한 것을 저장할 수 있습니다.", "warn")
+                self.note("대상(브라우저, 프로그램)이 모두 닫혔습니다. '다음: 단계별 설정'을 누르면 지금까지 한 것이 저장됩니다.", "warn")
                 self._set(phase="done" if self.project and self.project["mode"] == "record" else self.state["phase"])
             return
         s.pump(150)
@@ -281,7 +281,7 @@ class Engine:
         if mode == "guide":
             self._ensure_brain()
         self.note("대상을 열었습니다: " + ", ".join(t["name"] for t in targets) + ". "
-                  + ("업무를 한 번 해 보이세요. 다 했으면 '녹화 끝내고 코드 만들기'를 누르세요."
+                  + ("업무를 한 번 해 보이세요. 다 했으면 '녹화 끝내고 다음'을 누르세요."
                      if mode == "record" else "무엇을 할지 말로 적어 보세요. 예: 로그인해줘"))
         self._refresh(shot=True)
 
@@ -748,7 +748,7 @@ class Engine:
     def cmd_draft(self, b: dict[str, Any]) -> None:
         """시연 전체 + 업무 설명 -> LLM이 main.py 전체 초안을 쓴다."""
         if self.project is None or self.state.get("result") is None:
-            raise ValueError("먼저 '코드 만들기'를 해 주세요")
+            raise ValueError("먼저 2번 화면에서 '다음: 단계별 설정'을 눌러 주세요")
         desc = (b.get("description") or "").strip()
         self._set(description=desc)
         self._author_builder = self.work.builder()

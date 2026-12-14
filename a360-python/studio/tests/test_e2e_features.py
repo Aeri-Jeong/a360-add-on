@@ -377,12 +377,11 @@ def test_values_plan_steps_and_hosts_in_app_screen(eng, site, tmp_path):
         row.locator("select[data-srcname]").select_option("거래처")
         page.wait_for_function("document.querySelector('#valueRows').textContent.includes(\"엑셀 열 '거래처'\")")
         page.screenshot(path=str(shots / "9_값정하기_반복.png"))
-        page.click("#btnRebuild")
+        page.click("#btnToTest")  # 다음으로 가면 바꾼 내용이 코드에 들어간다
         page.wait_for_function("document.querySelector('#fileView').textContent.includes('for n, row in enumerate(rows, 1):')")
         code = page.text_content("#fileView")
         assert "page_acc.fill('ACC.form.vendor', row['거래처'])" in code and "page_acc.fill('ACC.form.amount', values['금액'])" in code
         # 시험 실행: 제출 직전에 멈춘다
-        page.click("#btnToTest")  # 3. 단계별 설정 -> 4. 시험 실행
         page.wait_for_selector("#btnTest", state="visible")
         page.click("#btnTest")
         page.wait_for_function("document.querySelector('#testList').textContent.includes('제출 직전까지 성공')", timeout=120000)
