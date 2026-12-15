@@ -46,6 +46,8 @@ class Session:
         self.tabs: dict[str, Any] = {}  # 대상 이름 -> 탭. 여러 사이트를 한 브라우저의 탭으로 연다 (로그인 상태를 같이 씀)
         self._names: dict[Any, str] = {}
         self._opening = False
+        self._dl_wait: list[Any] = []
+        self.saved_downloads: list[str] = []  # 사람이 내려받아 저장된 파일 경로 (화면에 알려 주려고)
         self._pops: dict[Any, int] = {}  # 링크나 버튼으로 열린 새 창 -> 번호 (그 창을 연 대상의 조작으로 기록한다)
         self.front: str | None = name  # 사람이 마지막으로 만진 탭
         self._pw = sync_playwright().start()
@@ -153,8 +155,28 @@ class Session:
             if page in self._pops:
                 ev["popup"] = self._pops[page]
             self.events.append(ev)
+            self._dl_wait.append(d)  # 저장은 pump에서 한다 (이벤트 처리 중에는 기다리는 호출을 못 한다)
 
         page.on("download", on_download)
+
+    def _save_downloads(self) -> None:
+        """사람이 내려받은 파일을 원래 이름으로 내려받기 폴더에 저장한다.
+
+        그냥 두면 Playwright가 임시 폴더에 이름도 확장자도 없는 파일로 두어서 엑셀 같은 프로그램으로 열 수 없다."""
+        while self._dl_wait:
+            d = self._dl_wait.pop(0)
+            try:
+                folder = Path(os.environ.get("A360STUDIO_DOWNLOAD_DIR") or Path.home() / "Downloads")
+                folder.mkdir(parents=True, exist_ok=True)
+                name = Path(d.suggested_filename or "download").name
+                path, n = folder / name, 1
+                while path.exists():
+                    path = folder / f"{Path(name).stem} ({n}){Path(name).suffix}"
+                    n += 1
+                d.save_as(str(path))
+                self.saved_downloads.append(str(path))
+            except Exception:
+                pass  # 취소했거나 실패한 내려받기
 
     # ---- 도우미 -----------------------------------------------------------
     def alive(self, name: str) -> bool:
@@ -187,6 +209,7 @@ class Session:
                 self.page.wait_for_timeout(ms)
             except Exception:
                 pass
+            self._save_downloads()
 
     def settle(self) -> None:
         """조작 직후 화면 이동과 녹화 이벤트가 다 들어오도록 잠깐 기다린다."""

@@ -170,7 +170,8 @@ def test_read_on_one_site_and_type_into_another_then_loop_and_reopen(eng, site, 
     assert [s["name"] for s in eng.wait_idle()["steps"]] == ["전표 입력", "구분 고르기"]
 
 
-def test_record_read_download_upload_popup_iframe(eng, site, tmp_path):
+def test_record_read_download_upload_popup_iframe(eng, site, tmp_path, monkeypatch):
+    monkeypatch.setenv("A360STUDIO_DOWNLOAD_DIR", str(tmp_path / "받은 파일"))
     task = tmp_path / "task"
     eng.submit("start", {"name": "조회", "mode": "record", "out": str(task),
                          "targets": [{"kind": "web", "name": "ERP", "url": site + "/erp.html"}]})
@@ -188,6 +189,7 @@ def test_record_read_download_upload_popup_iframe(eng, site, tmp_path):
             p.click("#dl")
         d.value.path()
         s.pump(200)
+        assert (tmp_path / "받은 파일" / "report.csv").is_file(), "내려받은 파일은 원래 이름으로 저장돼야 한다"
         p.set_input_files("#up", str(up))
         s.pump(200)
         p.frame_locator("iframe").locator("#memo").fill("확인함")

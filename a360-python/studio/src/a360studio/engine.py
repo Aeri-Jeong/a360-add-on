@@ -234,6 +234,9 @@ class Engine:
                 self._set(phase="done" if self.project and self.project["mode"] == "record" else self.state["phase"])
             return
         s.pump(150)
+        web = getattr(s, "web", None) if getattr(s, "web_open", False) else None
+        while web is not None and getattr(web, "saved_downloads", None):
+            self.note(f"내려받은 파일을 저장했습니다: {web.saved_downloads.pop(0)}")
         trouble = s.trouble() if hasattr(s, "trouble") else None
         if trouble:
             self.note(f"녹화 중 화면을 읽다가 문제가 있었습니다: {trouble}. 일부 조작이 기록되지 않았을 수 있습니다.", "warn")
