@@ -1,4 +1,4 @@
-"""실패 진단 시험. 진짜 실패 실행을 만들고, 가짜 사내 LLM(OpenAI 호환 서버)으로 끝까지 돌려 본다."""
+"""실패 진단 TEST. 진짜 실패 실행을 만들고, 가짜 사내 LLM(OpenAI 호환 서버)으로 끝까지 돌려 본다."""
 import json
 import subprocess
 import threading

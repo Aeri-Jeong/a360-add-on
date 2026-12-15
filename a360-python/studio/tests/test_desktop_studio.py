@@ -1,4 +1,4 @@
-"""여러 대상(사이트 + 데스크톱 프로그램)을 섞은 과제 시험. 실제 Windows 화면 대신 가짜 프로그램(fake_desktop)을 쓴다.
+"""여러 대상(사이트 + 데스크톱 프로그램)을 섞은 과제 TEST. 실제 Windows 화면 대신 가짜 프로그램(fake_desktop)을 쓴다.
 
 여기서 확인하는 것: 대상 여러 개의 녹화 -> 코드와 셀렉터, 말로 지시하기에서 대상 바꾸기, LLM 초안/고치기 질문,
 만들어진 코드가 a360kit(web + desktop)으로 끝까지 도는 것.
@@ -191,7 +191,7 @@ def test_record_two_sites_and_a_program(eng, sites, tmp_path, monkeypatch):
 
 
 class GuideLLM:
-    label = "시험용 LLM"
+    label = "TEST용 LLM"
 
     def __init__(self):
         self.prompts = []
@@ -291,7 +291,7 @@ def test_guide_switching_targets_then_draft_and_repair(eng, sites, tmp_path, mon
     assert "[ACC] 클릭" in prompt and "[SHOP] 클릭" in prompt
     assert any("ACC.x.none" in e for e in st["proposal"]["errors"])
 
-    # 시험 실행이 실패했다고 치고(실패 화면 요소 파일), 고치기: 실패 화면에서 새 셀렉터를 만든다
+    # TEST 실행이 실패했다고 치고(실패 화면 요소 파일), 고치기: 실패 화면에서 새 셀렉터를 만든다
     art = task / ".studio" / "artifacts"
     art.mkdir(parents=True, exist_ok=True)
     (art / "fail_x_controls.txt").write_text('   | child_window(title="kim", auto_id="txtUser", control_type="Edit")\n'
@@ -369,6 +369,7 @@ def test_targets_in_app(eng, ui, sites, tmp_path):  # noqa: F811
         page.click("#targetChips .chip[data-name=ACC]")
         page.wait_for_function("document.querySelector('#targetChips .chip.on').dataset.name === 'ACC'")
         page.wait_for_function(f"document.getElementById('scrTitle').textContent === '{LOGIN}'")
+        page.click("#elBox > summary")
         page.click("#btnEls")
         page.wait_for_selector("#elList button[data-act=click]")
         assert "로그인" in page.inner_text("#elList")

@@ -1,4 +1,4 @@
-"""a360kit <-> 셀렉터 조회 API 연결 시험. 조회 API 패키지(selector-store/server)가 설치돼 있어야 돈다.
+"""a360kit <-> 셀렉터 조회 API 연결 TEST. 조회 API 패키지(selector-store/server)가 설치돼 있어야 돈다.
 
 시나리오: 화면 개편 -> 자동 복구 -> 저장소에 제안이 쌓임 -> 사람이 승인 -> 다음 실행은 1순위로 바로 찾음
 """

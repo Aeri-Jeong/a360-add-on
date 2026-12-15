@@ -1,4 +1,4 @@
-"""a360studio 시험. 앞부분은 브라우저 없이, 뒷부분은 로컬 모의 쇼핑몰에서 실제 브라우저로 녹화 -> 생성 -> 실행까지 본다.
+"""a360studio TEST. 앞부분은 브라우저 없이, 뒷부분은 로컬 모의 쇼핑몰에서 실제 브라우저로 녹화 -> 생성 -> 실행까지 본다.
 
 브라우저: A360KIT_BROWSER_EXECUTABLE 또는 A360KIT_BROWSER_CHANNEL(msedge/chrome)로 지정할 수 있다.
 """

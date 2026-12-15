@@ -60,7 +60,7 @@ HELP = """명령 (그 밖의 말은 모두 LLM에게 지시로 보냅니다)
   직접            브라우저에서 직접 조작하고 그 조작을 한 단계로 넣기
   취소            마지막으로 넣은 단계 빼기
   저장            지금까지 쌓은 단계로 과제 폴더 만들기
-  시험            저장한 뒤 새 브라우저로 처음부터 실행해 보기
+  TEST            저장한 뒤 새 브라우저로 처음부터 실행해 보기
   끝              저장하고 마치기"""
 
 
@@ -92,7 +92,7 @@ class Console:
 
 
 class ScriptedConsole:
-    """시험용: 정해 둔 입력을 차례로 돌려준다."""
+    """TEST용: 정해 둔 입력을 차례로 돌려준다."""
 
     def __init__(self, session: Any, answers: list[str]):
         self.session, self.answers, self.out = session, list(answers), []
@@ -607,7 +607,7 @@ def action_text(a: dict[str, Any], selectors: dict[str, Any], multi: bool = Fals
 def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, timeout: int = 600,
              on_event: Any = None, inputs: dict[str, Any] | None = None, stop_before_critical: bool = False
              ) -> dict[str, Any]:
-    """저장한 과제를 새 브라우저로 처음부터 실행한다. 시험용 비밀 값은 임시 파일에만 두고 바로 지운다.
+    """저장한 과제를 새 브라우저로 처음부터 실행한다. TEST용 비밀 값은 임시 파일에만 두고 바로 지운다.
 
     on_event(로그 한 줄 dict): 실행 중 단계 시작/끝/실패를 바로 알려 준다 (앱 화면에 단계별로 보이기).
     """
@@ -630,7 +630,7 @@ def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, ti
         out.unlink()
     art = out_dir / ".studio" / "artifacts"
     if art.exists():
-        shutil.rmtree(art, ignore_errors=True)  # 지난 시험의 실패 화면이 섞이지 않게
+        shutil.rmtree(art, ignore_errors=True)  # 지난 TEST의 실패 화면이 섞이지 않게
     sample["artifacts_dir"] = str(art)
     fd, tmp = tempfile.mkstemp(suffix=".json")
     log = art / "run.log.jsonl"
@@ -702,7 +702,7 @@ class Guide:
             self.show_list(all_="전체" in cmd)
         elif word in ("저장", "save"):
             self.save()
-        elif word in ("시험", "test"):
+        elif word.lower() in ("test", "시험"):
             self.save()
             self.test_run()
         elif word in ("취소", "undo"):
@@ -762,12 +762,12 @@ class Guide:
         sample = json.loads((self.out_dir / "input.sample.json").read_text(encoding="utf-8"))
         secrets = {}
         for sysname, cred in (sample.get("secrets") or {}).items():
-            secrets[sysname] = {f: self.c.ask(f"시험용 {sysname} {f} (저장하지 않음): ", secret=(f == "password")) for f in cred}
+            secrets[sysname] = {f: self.c.ask(f"TEST용 {sysname} {f} (저장하지 않음): ", secret=(f == "password")) for f in cred}
         self.c.say("새 브라우저로 처음부터 실행합니다...")
         res = test_run(self.out_dir, secrets or None)
         for st in res.get("steps", []):
             self.c.say(f"  {'성공' if st['status'] == 'success' else '실패'}: {st['name']}" + (f" - {st.get('error')}" if st.get("error") else ""))
-        self.c.say("시험 결과: " + ("성공" if res.get("status") == "success" else "실패. 위에서 실패한 단계를 확인하세요"))
+        self.c.say("TEST 결과: " + ("성공" if res.get("status") == "success" else "실패. 위에서 실패한 단계를 확인하세요"))
         return res
 
     def loop(self) -> None:

@@ -112,7 +112,7 @@ def test_read_on_one_site_and_type_into_another_then_loop_and_reopen(eng, site, 
     assert "15,000" not in blob  # 읽은 값 자체는 어디에도 남기지 않는다
     assert res["vars"] == ["금액"] and res["groups"] == ["금액 읽기", "전표 입력"]
 
-    # 시험 실행: 저장(되돌릴 수 없는 버튼) 직전에 멈춘다. 체크를 켜면 끝까지 간다
+    # TEST 실행: 저장(되돌릴 수 없는 버튼) 직전에 멈춘다. 체크를 켜면 끝까지 간다
     eng.submit("test", {"inputs": {"vendor": "한빛상사"}})
     t = eng.wait_idle(180)["test"]
     assert t["ok"] and t["stopped"] and t["stopped_at"] == "2. 전표 입력" and not t["can_repair"]
@@ -381,11 +381,11 @@ def test_values_plan_steps_and_hosts_in_app_screen(eng, site, tmp_path):
         page.wait_for_function("document.querySelector('#fileView').textContent.includes('for n, row in enumerate(rows, 1):')")
         code = page.text_content("#fileView")
         assert "page_acc.fill('ACC.form.vendor', row['거래처'])" in code and "page_acc.fill('ACC.form.amount', values['금액'])" in code
-        # 시험 실행: 제출 직전에 멈춘다
+        # TEST 실행: 제출 직전에 멈춘다
         page.wait_for_selector("#btnTest", state="visible")
         page.click("#btnTest")
         page.wait_for_function("document.querySelector('#testList').textContent.includes('제출 직전까지 성공')", timeout=120000)
-        page.screenshot(path=str(shots / "10_시험_제출직전멈춤.png"))
+        page.screenshot(path=str(shots / "10_TEST_제출직전멈춤.png"))
         # 단계 화면: 이름 바꾸기, 순서 바꾸기
         page.click("#flow [data-flow='2']")  # 위쪽 진행 순서에서 2. 단계 만들기로
         page.wait_for_selector("#stepList li[data-step]")

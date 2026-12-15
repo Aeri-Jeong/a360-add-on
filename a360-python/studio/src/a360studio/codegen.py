@@ -14,8 +14,8 @@ from .recording import Builder, screen_of, slug
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[3] / "task-template"  # 저장소 안에서 실행할 때
 
-# PyRunner "Python 파일 실행" 액션으로 이 과제를 바로 돌려 보는 연결 파일 (시험용. 운영은 launcher)
-PYRUNNER_BRIDGE = '''"""PyRunner "Python 파일 실행" 액션으로 이 폴더의 main.py를 바로 돌려 보는 연결 파일 (시험용).
+# PyRunner "Python 파일 실행" 액션으로 이 과제를 바로 돌려 보는 연결 파일 (TEST용. 운영은 launcher)
+PYRUNNER_BRIDGE = '''"""PyRunner "Python 파일 실행" 액션으로 이 폴더의 main.py를 바로 돌려 보는 연결 파일 (TEST용).
 
 A360 bot 설정: .py 파일 경로 = 이 파일, 입력(사전) = input.sample.json의 inputs와 같은 키,
 자격 증명 이름 = main.py의 ctx.secret("...") 안의 이름. 운영에서는 "Python 과제 실행 (launcher)"를 쓴다.
@@ -666,7 +666,7 @@ def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: st
     sample = {"task": task_name, "inputs": inputs}
     if any(a.get("secret") for a in b.actions):
         names = dict.fromkeys(a.get("target") or sys_name for a in b.actions if a.get("secret"))
-        sample["secrets"] = {n: {"user": "", "password": ""} for n in names}  # 값은 비워 둔다. 시험 때만 채우고 저장하지 말 것
+        sample["secrets"] = {n: {"user": "", "password": ""} for n in names}  # 값은 비워 둔다. TEST 때만 채우고 저장하지 말 것
     (out_dir / "input.sample.json").write_text(json.dumps(sample, ensure_ascii=False, indent=2), encoding="utf-8")
     if events is not None:
         # 입력값(로그인 ID 포함)은 남기지 않는다. 예시 값은 input.sample.json에만 있다

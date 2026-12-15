@@ -68,7 +68,7 @@ class _Attempt:
             pass  # step이 기록을 남기고 같은 예외를 다시 던진다. 어떻게 할지는 아래에서 정한다
         from .errors import DryRunStop
 
-        # 끄기 신호, 시험 실행의 제출 직전 멈춤, 이미 '다음 건으로'가 정해진 것은 그대로 내보낸다
+        # 끄기 신호, TEST 실행의 제출 직전 멈춤, 이미 '다음 건으로'가 정해진 것은 그대로 내보낸다
         if not issubclass(et, Exception) or issubclass(et, (DryRunStop, SkipItem)):
             return False
         ctx = TaskContext.current()

@@ -1,4 +1,4 @@
-"""시험용 가짜 LLM 서버. OpenAI 호환(/chat/completions)과 Anthropic(/v1/messages) 형식을 흉내 낸다.
+"""TEST용 가짜 LLM 서버. OpenAI 호환(/chat/completions)과 Anthropic(/v1/messages) 형식을 흉내 낸다.
 
 정해 둔 답(answer)을 돌려주고, 받은 요청 본문을 requests에 쌓는다. 스트리밍 요청이면 SSE로 보낸다.
 """

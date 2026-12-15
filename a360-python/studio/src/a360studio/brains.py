@@ -296,7 +296,7 @@ class OpenCodeBrain(CliBrain):
         return "\n".join(texts) if texts else out
 
 
-# ---- 사람이 붙여 넣기 / 없음 / 시험용 ---------------------------------------------
+# ---- 사람이 붙여 넣기 / 없음 / TEST용 ---------------------------------------------
 class PasteBrain:
     """채팅 화면만 있는 LLM용: 질문을 보여 주고, 사람이 붙여 넣은 답을 받는다."""
 
@@ -329,9 +329,9 @@ class NoBrain:
 
 
 class ScriptedBrain:
-    """시험용: 정해 둔 답을 차례로 돌려준다. 받은 질문은 prompts에 쌓인다."""
+    """TEST용: 정해 둔 답을 차례로 돌려준다. 받은 질문은 prompts에 쌓인다."""
 
-    label = "시험용"
+    label = "TEST용"
 
     def __init__(self, answers: list[str]):
         self.answers, self.prompts = list(answers), []

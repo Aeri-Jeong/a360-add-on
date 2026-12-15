@@ -1,4 +1,4 @@
-"""LLM이 시연 전체로 코드를 쓰고(초안), 시험 실행에서 실패한 단계만 고치는 흐름 시험."""
+"""LLM이 시연 전체로 코드를 쓰고(초안), TEST 실행에서 실패한 단계만 고치는 흐름 TEST."""
 import json
 import re
 import shutil
@@ -94,9 +94,9 @@ def run(ctx, inputs):
 
 
 class AuthorLLM:
-    """초안 1: 없는 셀렉터 키 -> 검사에서 막혀 자동으로 다시 묻는다. 초안 2: 화면 글자 확인이 틀림 -> 시험 실패 -> 고치기."""
+    """초안 1: 없는 셀렉터 키 -> 검사에서 막혀 자동으로 다시 묻는다. 초안 2: 화면 글자 확인이 틀림 -> TEST 실패 -> 고치기."""
 
-    label = "시험용 LLM"
+    label = "TEST용 LLM"
 
     def __init__(self, url):
         self.url, self.calls = url, []
@@ -126,7 +126,7 @@ def test_draft_then_repair_in_app(monkeypatch, tmp_path, shop_url, ui):  # noqa:
     try:
         page = ui
         page.goto(f"http://127.0.0.1:{srv.server_address[1]}/")
-        page.fill("input[name=name]", "초안 시험")
+        page.fill("input[name=name]", "초안 TEST")
         page.fill("input[name=url]", shop_url + "/index.html")
         page.fill("input[name=system]", "SHOP")
         page.fill("input[name=out]", str(tmp_path / "task"))
@@ -149,7 +149,7 @@ def test_draft_then_repair_in_app(monkeypatch, tmp_path, shop_url, ui):  # noqa:
         page.wait_for_selector("#viewResult:not([hidden])")
 
         # 초안: 첫 답은 없는 키 -> 자동으로 다시 물음 -> 두 번째 답이 제안으로 보인다
-        page.click("#btnToTest")  # 3. 단계별 설정 -> 4. 시험 실행
+        page.click("#btnToTest")  # 3. 단계별 설정 -> 4. TEST 실행
         page.wait_for_selector("#btnTest", state="visible")
         page.fill("#taskDesc", "로그인하고 정렬한 뒤 화면 제목을 돌려준다")
         page.click("#btnDraft")
@@ -161,7 +161,7 @@ def test_draft_then_repair_in_app(monkeypatch, tmp_path, shop_url, ui):  # noqa:
         _shot(page, tmp_path, "8_draft")
         page.fill("#testSecrets input[data-f=user]", "standard_user")
         page.fill("#testSecrets input[data-f=password]", "secret_sauce")
-        page.click("#btnApply")  # 적용하고 시험 실행
+        page.click("#btnApply")  # 적용하고 TEST 실행
         page.wait_for_selector("#btnRepair:not([hidden])", timeout=120000)
         assert "실패 · 1. 로그인" in page.inner_text("#testList")
         assert list((tmp_path / "task" / ".studio" / "history").glob("main_*.py"))  # 이전 코드 보관
@@ -172,7 +172,7 @@ def test_draft_then_repair_in_app(monkeypatch, tmp_path, shop_url, ui):  # noqa:
         assert "새 셀렉터: SHOP.inventory.title" in page.inner_text("#propWarns")
         _shot(page, tmp_path, "9_repair")
         page.click("#btnApply")
-        page.wait_for_function("document.querySelector('#testList').textContent.includes('시험 실행 성공')", timeout=120000)
+        page.wait_for_function("document.querySelector('#testList').textContent.includes('TEST 실행 성공')", timeout=120000)
         sel = json.loads((tmp_path / "task" / "selectors.json").read_text(encoding="utf-8"))
         assert "SHOP.inventory.title" in sel and sel["SHOP.inventory.title"]["fingerprint"]["text"] == "Products"
         out = json.loads((tmp_path / "task" / ".studio" / "test_output.json").read_text(encoding="utf-8"))

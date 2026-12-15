@@ -223,7 +223,7 @@ class Page:
         """critical=True: 제출, 승인처럼 되돌릴 수 없는 클릭. 자동 복구 기준이 더 엄격해진다."""
         loc = self.locate(key, timeout_ms=timeout_ms, critical=critical)
         if critical:
-            stop_before_critical(key)  # 시험 실행에서는 여기서 멈춘다 (요소가 있는 것까지는 확인됨)
+            stop_before_critical(key)  # TEST 실행에서는 여기서 멈춘다 (요소가 있는 것까지는 확인됨)
         loc.click(**kw)
 
     def fill(self, key: str, value: str, timeout_ms: int | None = None, **kw: Any) -> None:

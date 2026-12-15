@@ -2,7 +2,7 @@
 
     python -m a360studio                 앱 창 열기 (보통은 이것만 쓴다)
     python -m a360studio shortcut        바탕화면에 'A360 스튜디오' 아이콘 만들기
-아래는 앱 없이 명령 창에서 쓰는 방식 (자동화, 시험용):
+아래는 앱 없이 명령 창에서 쓰는 방식 (자동화, TEST용):
 
     python -m a360studio record --url 시작주소 --system ERP -o 과제폴더
     python -m a360studio guide  --url 시작주소 --system ERP -o 과제폴더          (LLM은 자동 연결)
@@ -66,7 +66,7 @@ def _report(res: dict) -> None:
     print(f"  조작 {res['actions']}개, 셀렉터 {res['selectors']}개, 입력 {len(res['inputs'])}개 ({', '.join(res['inputs'])})")
     for t in res["todos"]:
         print(f"  확인 필요: {t}")
-    print("다음: main.py를 읽어 보고, input.sample.json의 값을 확인한 뒤 시험 실행하세요 (사용법은 studio/README.md).")
+    print("다음: main.py를 읽어 보고, input.sample.json의 값을 확인한 뒤 TEST 실행하세요 (사용법은 studio/README.md).")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--llm", default=None,
                             help="auto | inhouse | api | claude | opencode | paste | none | 모듈:클래스 (기본: 설정 파일 값, 없으면 auto)")
         sp.set_defaults(fn=fn)
-    sp = sub.add_parser("llm-check", help="이 PC에서 쓸 수 있는 LLM을 찾아 연결을 시험한다")
+    sp = sub.add_parser("llm-check", help="이 PC에서 쓸 수 있는 LLM을 찾아 연결을 TEST한다")
     sp.add_argument("--only", choices=["inhouse", "api", "claude", "opencode"])
     sp.set_defaults(fn=lambda a: __import__("a360studio.brains", fromlist=["check"]).check(a.only))
     sp = sub.add_parser("rebuild")

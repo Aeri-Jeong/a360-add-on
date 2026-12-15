@@ -1,6 +1,6 @@
-"""LLM 연결부 시험. 가짜 LLM 서버를 띄워 실제 API 호출, 실제 Claude Code / opencode 명령 실행까지 본다.
+"""LLM 연결부 TEST. 가짜 LLM 서버를 띄워 실제 API 호출, 실제 Claude Code / opencode 명령 실행까지 본다.
 
-Claude Code, opencode가 PATH에 없으면 그 시험은 건너뛴다.
+Claude Code, opencode가 PATH에 없으면 그 TEST는 건너뛴다.
 """
 import json
 import os

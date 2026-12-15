@@ -59,14 +59,14 @@ class _Offline:
         self.events = events
 
 
-CAUSES = {  # 시험 실행 실패를 쉬운 말로: (원인, 해 볼 것)
+CAUSES = {  # TEST 실행 실패를 쉬운 말로: (원인, 해 볼 것)
     "LookupError": ("화면에서 그 버튼이나 입력칸을 찾지 못했습니다",
                     "화면이 아직 안 떴거나, 화면 모양이 녹화 때와 다릅니다. 아래 그림이 기대한 화면인지 보세요. 맞는 화면인데 못 찾았다면 'LLM으로 실패한 단계 고치기'를 누르세요."),
     "ScreenMismatchError": ("기대한 화면이 아닙니다",
                             "앞 단계에서 다른 화면으로 넘어갔습니다. 로그인 실패, 입력값 오류, 안내 창이 흔한 원인입니다. 아래 그림에서 화면의 안내 글을 확인하세요."),
     "TimeoutError": ("기다려도 화면이 바뀌지 않았습니다", "시스템이 느리면 기다리는 시간을 늘려야 합니다. 'LLM으로 실패한 단계 고치기'로 고칠 수 있습니다."),
     "BusinessError": ("업무 규칙에 따라 멈췄습니다 (오류가 아닐 수 있습니다)", "'데이터 없음'처럼 정상적인 중단일 수 있습니다. 멈춘 이유를 읽어 보세요."),
-    "KeyError": ("필요한 입력값이나 계정이 없습니다", "시험 실행 칸의 입력값과 시험 계정을 채웠는지 확인하세요."),
+    "KeyError": ("필요한 입력값이나 계정이 없습니다", "TEST 실행 칸의 입력값과 TEST 계정을 채웠는지 확인하세요."),
     "FileNotFoundError": ("파일이 없습니다", "입력값에 적은 파일 경로가 맞는지 확인하세요."),
 }
 
@@ -75,7 +75,7 @@ class Engine:
     def __init__(self, *, headless: bool = False, channel: str | None = None, session_factory: Callable | None = None,
                  brain_factory: Callable[[], Any] | None = None, desktop_factory: Callable | None = None):
         self.headless, self.channel = headless, channel
-        self._desktop_factory = desktop_factory  # () -> 데스크톱 backend. 시험에서 가짜 화면을 넣는다
+        self._desktop_factory = desktop_factory  # () -> 데스크톱 backend. TEST에서 가짜 화면을 넣는다
         self._session_factory = session_factory
         self._brain_factory = brain_factory
         self.q: queue.Queue = queue.Queue()
@@ -115,7 +115,7 @@ class Engine:
         return self.screenshot
 
     def fail_shot(self) -> bytes | None:
-        """시험 실행이 실패한 순간의 화면 그림."""
+        """TEST 실행이 실패한 순간의 화면 그림."""
         p = self._fail_shot
         try:
             return p.read_bytes() if p and p.is_file() else None
@@ -123,7 +123,7 @@ class Engine:
             return None
 
     def wait_idle(self, timeout: float = 60) -> dict[str, Any]:
-        """시험용: 명령이 다 처리될 때까지 기다린다."""
+        """TEST용: 명령이 다 처리될 때까지 기다린다."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             st = self.snapshot()
@@ -133,7 +133,7 @@ class Engine:
         raise TimeoutError("엔진이 바쁩니다")
 
     def call(self, fn: Callable[["Engine"], Any], timeout: float = 120) -> Any:
-        """엔진 스레드 안에서 fn(engine)을 실행하고 결과를 돌려준다 (시험, 확장용)."""
+        """엔진 스레드 안에서 fn(engine)을 실행하고 결과를 돌려준다 (TEST, 확장용)."""
         box: dict[str, Any] = {}
         done = threading.Event()
 
@@ -445,7 +445,7 @@ class Engine:
     def cmd_manual(self, b: dict[str, Any]) -> None:
         self.work.manual_begin()
         self._set(phase="manual", pending={"name": "직접 조작"})
-        self.note("브라우저나 프로그램에서 직접 조작하세요. 다 했으면 '이 조작을 단계로 넣기'를 누르세요.")
+        self.note("브라우저나 프로그램에서 직접 해 보이세요. 다 했으면 '해 보인 것을 단계로 넣기'를 누르세요.")
 
     def cmd_confirm(self, b: dict[str, Any]) -> None:
         after = b.get("after")  # 넣을 자리: 단계 이름(그 뒤), ""(맨 앞), 없으면 맨 끝
@@ -504,7 +504,7 @@ class Engine:
         res["keys"] = [{"key": k, "text": (v.get("fingerprint") or {}).get("label") or (v.get("fingerprint") or {}).get("text") or k}
                        for k, v in bld.selectors.items()]
         res["vars"] = list(dict.fromkeys(a["var"] for a in bld.actions if a["do"] == "read"))
-        # 시험 실행 칸에 '입력 이름'만 보이면 어느 칸인지 모른다: 그 값이 들어가는 칸을 같이 보여 준다
+        # TEST 실행 칸에 '입력 이름'만 보이면 어느 칸인지 모른다: 그 값이 들어가는 칸을 같이 보여 준다
         labels: dict[str, str] = {}
         for a in res["actions"]:
             if a["do"] in ("fill", "select", "upload") and a["src"].get("type") == "input":
@@ -651,7 +651,7 @@ class Engine:
                   targets=[{"name": t["name"], "kind": t["kind"], "where": t.get("url") or t.get("path"), "active": False}
                            for t in targets])
         self._publish({"dir": str(out), "todos": [], "opened": True})
-        self.note(f"과제를 열었습니다: {out}. 넣었던 값은 저장돼 있지 않으니 시험 실행 때 입력값을 확인해 주세요.")
+        self.note(f"과제를 열었습니다: {out}. 넣었던 값은 저장돼 있지 않으니 TEST 실행 때 입력값을 확인해 주세요.")
 
     def cmd_resume(self, b: dict[str, Any]) -> None:
         """다시 연 과제(또는 녹화를 끝낸 과제)의 대상을 열어 단계를 이어서 만든다 (말로 지시하기, 직접 조작)."""
@@ -670,7 +670,7 @@ class Engine:
         self.project["mode"] = "guide"
         self._ensure_brain()
         self._set(project=self.project, phase="guiding", plan=None, paste=None, elements=[])
-        self.note("대상을 다시 열었습니다. 이어서 할 화면까지 직접 간 다음, 말로 지시하거나 '직접 조작을 단계로 넣기'로 단계를 더하세요. "
+        self.note("대상을 다시 열었습니다. 이어서 할 화면까지 직접 간 다음, 말로 시키거나 '직접 해 보이기'로 단계를 더하세요. "
                   "더한 단계는 맨 뒤에 붙습니다. 왼쪽 단계 목록에서 위아래로 옮길 수 있습니다.")
         self._refresh(shot=True)
 
@@ -700,7 +700,7 @@ class Engine:
         self._set(test={"running": True, "steps": [], "ok": None, "error": None})
         out = Path(self.project["out"])
         inputs = b.get("inputs") if isinstance(b.get("inputs"), dict) else None
-        if inputs:  # 화면에서 고친 시험 입력값은 예시 파일에도 남긴다 (비밀 값은 남기지 않는다)
+        if inputs:  # 화면에서 고친 TEST 입력값은 예시 파일에도 남긴다 (비밀 값은 남기지 않는다)
             sp = out / "input.sample.json"
             sample = json.loads(sp.read_text(encoding="utf-8"))
             sample["inputs"] = {**(sample.get("inputs") or {}), **inputs}
@@ -728,7 +728,7 @@ class Engine:
                         "can_repair": not ok and bool(err) and err.get("kind") != "business"})
         if inputs:
             self._publish(dirty=bool((self.state.get("result") or {}).get("dirty")))
-        self.note("시험 실행 결과: " + ("제출 직전까지 성공 (되돌릴 수 없는 버튼은 누르지 않았습니다)" if stopped else "성공" if ok else "실패"),
+        self.note("TEST 실행 결과: " + ("제출 직전까지 성공 (되돌릴 수 없는 버튼은 누르지 않았습니다)" if stopped else "성공" if ok else "실패"),
                   "info" if ok else "error")
 
     # ---- LLM이 통째로 쓰고, 실패한 단계만 고치기 ---------------------------------------------
@@ -757,9 +757,9 @@ class Engine:
         self._ask_author("draft", author.system_for("draft", self._kinds(), len(self._systems()) > 1), prompt, None)
 
     def cmd_repair(self, b: dict[str, Any]) -> None:
-        """시험 실행에서 실패한 단계를, 실패 순간 화면을 보여 주며 LLM이 고친다."""
+        """TEST 실행에서 실패한 단계를, 실패 순간 화면을 보여 주며 LLM이 고친다."""
         if not self._last_test or self._last_test.get("status") == "success":
-            raise ValueError("고칠 실패가 없습니다. 먼저 시험 실행을 해 주세요")
+            raise ValueError("고칠 실패가 없습니다. 먼저 TEST 실행을 해 주세요")
         code = (self._task_dir() / "main.py").read_text(encoding="utf-8")
         sel = json.loads((self._task_dir() / "selectors.json").read_text(encoding="utf-8"))
         screen = self._failure_screen()
@@ -822,7 +822,7 @@ class Engine:
         out = self._task_dir()
         self._set(proposal=None, test=None)
         self._publish(dirty=bool((self.state.get("result") or {}).get("dirty")))
-        self.note(f"새 코드를 적용했습니다 (이전 코드: {backup.name}). '시험 실행'으로 확인해 주세요.")
+        self.note(f"새 코드를 적용했습니다 (이전 코드: {backup.name}). 'TEST 실행'으로 확인해 주세요.")
 
     def cmd_discard_proposal(self, b: dict[str, Any]) -> None:
         self._proposal = None
@@ -914,7 +914,7 @@ class Engine:
 
 _BUSY = {"start": "브라우저를 여는 중", "instruct": "LLM에게 묻는 중", "paste_answer": "답을 읽는 중",
          "run_plan": "브라우저에서 실행하는 중", "confirm": "정리하는 중", "save": "코드를 만드는 중",
-         "test": "새 브라우저로 처음부터 실행하는 중 (1~2분)", "llm_check": "LLM 연결을 시험하는 중",
+         "test": "새 브라우저로 처음부터 실행하는 중 (1~2분)", "llm_check": "LLM 연결을 TEST하는 중",
          "elements": "화면 요소를 읽는 중", "draft": "LLM이 시연 전체를 보고 코드를 쓰는 중 (1~3분)",
          "repair": "LLM이 실패한 단계를 고치는 중", "apply_proposal": "새 코드를 적용하는 중",
          "open": "과제를 여는 중", "resume": "대상을 다시 여는 중", "excel_headers": "엑셀 제목 줄을 읽는 중"}

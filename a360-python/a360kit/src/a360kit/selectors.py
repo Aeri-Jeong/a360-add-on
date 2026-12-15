@@ -1,7 +1,7 @@
 """셀렉터 조회. 과제 코드는 "ERP.login.user_id" 같은 키만 쓰고, 실제 값은 저장소에서 온다.
 
 Provider는 두 가지다.
-    FileSelectorProvider("selectors.json")   과제 저장소 안의 파일. 개발, 시험, 변환 직후
+    FileSelectorProvider("selectors.json")   과제 저장소 안의 파일. 개발, TEST, 변환 직후
     ApiSelectorProvider()                    전사 셀렉터 저장소(조회 API). 운영
 항목 형식:
     {"ERP.login.user_id": {"candidates": [{"type": "css", "value": "#userId"},

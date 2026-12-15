@@ -1,8 +1,8 @@
-"""LLM이 시연 전체를 보고 과제 코드(main.py)를 통째로 쓰고, 시험 실행에서 실패한 단계만 고친다.
+"""LLM이 시연 전체를 보고 과제 코드(main.py)를 통째로 쓰고, TEST 실행에서 실패한 단계만 고친다.
 
 흐름
     시연 녹화(또는 말로 지시) -> 업무 설명 -> LLM 초안(분기, 반복, 예외 포함) -> 검사 -> 사람이 적용
-    -> 시험 실행(단계별로 실제 실행) -> 실패하면 실패한 단계, 오류, 실패 순간 화면의 요소 목록을 LLM에 보내 고치기 -> 다시 시험
+    -> TEST 실행(단계별로 실제 실행) -> 실패하면 실패한 단계, 오류, 실패 순간 화면의 요소 목록을 LLM에 보내 고치기 -> 다시 TEST
 
 LLM에 보내지 않는 것: 녹화 때 넣은 입력값, 고른 값, 비밀번호, 로그인 ID. 코드에도 넣지 않는다 (inputs, ctx.secret으로만 받음).
 LLM 답은 그대로 쓰지 않는다: 문법, @task 규약, 셀렉터 키, 회사 규정(regulation/check.py)을 검사하고 사람이 '적용'해야 바뀐다.
@@ -84,11 +84,11 @@ ANSWER_FORMAT = """반드시 JSON 하나로만 답한다:
 new_selectors는 고칠 때 실패 화면 요소 목록에서 새 요소가 필요할 때만 쓴다 (키 형식: 시스템.화면.요소)."""
 
 SYSTEM_DRAFT = "너는 A360 RPA 업무를 Python(a360kit)으로 옮기는 개발자다. 사람이 시연한 조작 기록과 업무 설명을 보고 과제 코드 전체를 쓴다.\n" + API_GUIDE + "\n" + ANSWER_FORMAT
-SYSTEM_REPAIR = "너는 A360 RPA Python(a360kit) 과제 코드를 고치는 개발자다. 시험 실행에서 실패한 단계만 고치고, 잘 된 단계는 그대로 둔다.\n" + API_GUIDE + "\n" + ANSWER_FORMAT
+SYSTEM_REPAIR = "너는 A360 RPA Python(a360kit) 과제 코드를 고치는 개발자다. TEST 실행에서 실패한 단계만 고치고, 잘 된 단계는 그대로 둔다.\n" + API_GUIDE + "\n" + ANSWER_FORMAT
 
 
 _ROLE_DRAFT = "너는 A360 RPA 업무를 Python(a360kit)으로 옮기는 개발자다. 사람이 시연한 조작 기록과 업무 설명을 보고 과제 코드 전체를 쓴다.\n"
-_ROLE_REPAIR = "너는 A360 RPA Python(a360kit) 과제 코드를 고치는 개발자다. 시험 실행에서 실패한 단계만 고치고, 잘 된 단계는 그대로 둔다.\n"
+_ROLE_REPAIR = "너는 A360 RPA Python(a360kit) 과제 코드를 고치는 개발자다. TEST 실행에서 실패한 단계만 고치고, 잘 된 단계는 그대로 둔다.\n"
 
 
 API_GUIDE_MIXED = """여러 대상을 오가는 과제 규칙
@@ -206,7 +206,7 @@ def repair_prompt(description: str, code: str, test: dict[str, Any], selectors: 
                   screen: dict[str, Any] | None) -> str:
     err = test.get("error") or {}
     steps = test.get("steps") or []
-    lines = ["업무 설명:", description.strip() or "(없음)", "", "시험 실행 결과 (단계별):"]
+    lines = ["업무 설명:", description.strip() or "(없음)", "", "TEST 실행 결과 (단계별):"]
     lines += [f"- {s['name']}: {'성공' if s.get('status') == 'success' else '실패'}" for s in steps]
     # 오류 글은 첫 줄만 보낸다 (뒤쪽의 자세한 기록에는 화면에 넣던 값이 섞일 수 있다)
     msg = (str(err.get("message") or "").splitlines() or [""])[0][:400]

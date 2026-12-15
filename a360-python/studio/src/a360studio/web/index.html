@@ -11,7 +11,7 @@
   <div class="brand"><span class="mark">A</span><b>A360 스튜디오</b><span class="ver">__VERSION__</span></div>
   <div class="proj" id="projName"></div>
   <div class="top-right">
-    <span class="badge" id="llmBadge" title="말로 지시하기와 LLM 초안에 쓰는 LLM입니다. 처음 쓸 때 자동으로 찾습니다. 안 되면 옆의 'LLM 설정'에서 정합니다">LLM: 처음 쓸 때 자동 연결</span>
+    <span class="badge" id="llmBadge" title="말로 시키기와 LLM 초안에 쓰는 LLM입니다. 처음 쓸 때 자동으로 찾습니다. 안 되면 옆의 'LLM 설정'에서 정합니다">LLM: 처음 쓸 때 자동 연결</span>
     <button class="ghost" id="btnHosts">허용 주소</button>
     <button class="ghost" id="btnSettings">LLM 설정</button>
     <button class="ghost" id="btnNew" hidden>새 과제</button>
@@ -20,9 +20,9 @@
 
 <nav class="flow" id="flow" aria-label="진행 순서">
   <button type="button" data-flow="1"><i>1</i>과제와 대상 정하기</button>
-  <button type="button" data-flow="2"><i>2</i>단계 만들기 <small>녹화 또는 말로 지시</small></button>
+  <button type="button" data-flow="2"><i>2</i>단계 만들기 <small>해 보이기 또는 말로 시키기</small></button>
   <button type="button" data-flow="3"><i>3</i>단계별 설정 <small>값, 조건, 반복</small></button>
-  <button type="button" data-flow="4"><i>4</i>시험 실행과 고치기</button>
+  <button type="button" data-flow="4"><i>4</i>TEST 실행과 고치기</button>
   <button type="button" data-flow="5"><i>5</i>완성</button>
 </nav>
 
@@ -44,13 +44,13 @@
         <p class="muted small"><b>이름</b>은 영어로 짧게 적습니다 (예: ERP). 화면에서 어느 사이트인지 구분하는 이름이고, A360에서 로그인 계정(자격 증명)을 넘길 때도 이 이름을 씁니다.<br><b>프로그램</b>은 실행 파일(.exe) 위치를 넣습니다. 이미 켜져 있으면 그 창을 쓰고, 꺼져 있으면 켭니다.</p>
       </div>
       <label>만든 과제를 저장할 폴더 <small>비우면 내 문서 아래 a360studio 폴더</small><input name="out" placeholder="C:\a360studio\과제이름"></label>
-      <p class="modes-q"><b>어떻게 만들까요?</b> <small>둘 다 나중에 값, 반복, 조건을 화면에서 고를 수 있습니다</small></p>
+      <p class="modes-q"><b>어떻게 만들까요?</b> <small>방법은 두 가지입니다. 어느 쪽으로 시작해도 만드는 중에 다른 쪽을 섞어 쓸 수 있습니다</small></p>
       <div class="modes">
         <button type="submit" class="mode" data-mode="record">
-          <span class="mode-ico">●</span><b>시연 녹화로 만들기</b><span>업무를 평소처럼 한 번 해 보이면 그대로 기록합니다. 가장 쉽습니다 (LLM 없이도 됩니다)</span>
+          <span class="mode-ico">●</span><b>직접 해 보이기</b><span>업무를 평소처럼 한 번 하면 그대로 녹화해 단계로 만듭니다. 가장 쉽습니다 (LLM 없이도 됩니다)</span>
         </button>
         <button type="submit" class="mode" data-mode="guide">
-          <span class="mode-ico">✎</span><b>말로 지시해서 만들기</b><span>"로그인해줘"처럼 쓰면 LLM이 한 단계씩 실행하고, 맞는지 확인받습니다</span>
+          <span class="mode-ico">✎</span><b>말로 시키기</b><span>"로그인해줘"처럼 쓰면 LLM이 한 단계씩 실행하고, 맞는지 확인받습니다</span>
         </button>
       </div>
     </form>
@@ -63,9 +63,9 @@
       <h3>이렇게 만들어집니다</h3>
       <ol class="how">
         <li>사이트는 업무용 브라우저의 탭으로 하나씩 열리고, 프로그램은 실행 파일 경로로 찾아 연결합니다. 여러 개를 오가며 써도 됩니다.</li>
-        <li>클릭, 입력, 선택이 단계별로 기록됩니다. 말로 지시할 때는 단계마다 맞는지 물어봅니다.</li>
+        <li>클릭, 입력, 선택이 단계별로 기록됩니다. 말로 시킬 때는 단계마다 맞는지 물어봅니다.</li>
         <li>비밀번호는 저장하지 않고 A360 Credential Vault에서 받도록 바뀝니다.</li>
-        <li>다 만들고 '다음'을 누르면 과제 폴더가 생깁니다. 이어지는 화면에서 값, 반복, 조건을 고르고 시험 실행을 합니다.</li>
+        <li>다 만들고 '다음'을 누르면 과제 폴더가 생깁니다. 이어지는 화면에서 값, 반복, 조건을 고르고 TEST 실행을 합니다.</li>
       </ol>
     </aside>
   </section>
@@ -104,7 +104,7 @@
         <button class="primary" id="btnAsk">보내기</button>
       </form>
       <div class="hint">지시는 오른쪽 '대상'에서 파랗게 표시된 곳에 적용됩니다. 다른 사이트나 프로그램에서 하려면 그 대상을 누르세요.</div>
-      <div class="hint">LLM 없이 하려면 오른쪽 '화면 요소'에서 고르거나, 브라우저나 프로그램에서 직접 한 뒤 <button class="link" id="btnManual">직접 조작을 단계로 넣기</button></div>
+      <div class="hint">말로 설명하기 어려운 부분은 직접 해 보여도 됩니다. <button class="link" id="btnManual">직접 해 보이기</button></div>
 
       <div id="cardPlan" class="card plan" hidden>
         <h3>이렇게 할게요</h3>
@@ -124,11 +124,11 @@
       </div>
 
       <div id="cardManual" class="card confirm" hidden>
-        <h3>브라우저나 프로그램에서 직접 조작하세요</h3>
+        <h3>직접 해 보이기: 브라우저나 프로그램에서 평소처럼 하세요</h3>
         <p class="muted">다 했으면 단계 이름을 적고 넣어 주세요.</p>
         <label>단계 이름<input id="manualName" value="직접 조작"></label>
         <label class="ins">넣을 자리<select id="insertAt2"></select></label>
-        <div class="row"><button class="primary" id="btnManualYes">이 조작을 단계로 넣기</button><button class="ghost" id="btnManualNo">취소</button></div>
+        <div class="row"><button class="primary" id="btnManualYes">해 보인 것을 단계로 넣기</button><button class="ghost" id="btnManualNo">취소</button></div>
       </div>
 
       <div id="cardPaste" class="card" hidden>
@@ -158,47 +158,48 @@
     </form>
     <div class="col-head"><h2>지금 화면</h2><button class="ghost sm" id="btnShot">새로 보기</button></div>
     <div class="screen"><img id="shot" alt=""><div class="screen-meta"><b id="scrTitle"></b><span id="scrUrl"></span></div></div>
-    <div id="elBox">
-      <div class="col-head"><h2>화면 요소 <small>LLM 없이 직접 고르기</small></h2><button class="ghost sm" id="btnEls">다시 불러오기</button></div>
+    <details id="elBox" class="more">
+      <summary>값 읽기, 화면 요소 고르기 <small>필요할 때만 펼치세요</small></summary>
+      <div class="col-head"><h2>화면 요소</h2><button class="ghost sm" id="btnEls">다시 불러오기</button></div>
       <p class="muted small">지금 화면의 버튼과 입력칸입니다. <b>입력</b>: 글자를 적고 누름 · <b>클릭</b>: 그 버튼을 누름 · <b>읽기</b>: 그 자리의 값을 읽어 둠 (금액, 결과 등)<br>여기서 넣는 글자는 만들 때 쓰는 <b>예시</b>입니다. 실제로 돌릴 때 받을 값은 다음 화면(3. 단계별 설정)에서 정합니다.</p>
       <input id="elFilter" class="filter" placeholder="찾기 (예: 로그인, 조회)">
       <datalist id="varList"></datalist>
       <p class="muted small" id="varHint" hidden></p>
       <ul id="elList" class="el-list"></ul>
-    </div>
+    </details>
   </section>
 </main>
 
-<!-- 결과 화면: 3 단계별 설정 -> 4 시험 실행과 고치기 -> 5 완성 (data-st: 보이는 단계) -->
+<!-- 결과 화면: 3 단계별 설정 -> 4 TEST 실행과 고치기 -> 5 완성 (data-st: 보이는 단계) -->
 <main id="viewResult" class="view result" hidden>
   <section class="col">
     <!-- 3 단계별 설정 -->
     <div data-st="3">
       <div class="col-head"><h2>3. 단계별 설정</h2></div>
-      <div class="next-box">단계를 눌러 <b>넣는 값이 어디서 오는지</b>와 <b>언제 진행하나, 반복하나, 문제가 생기면</b>을 고릅니다. 고칠 것이 없으면 바로 아래 <b>다음: 시험 실행</b>을 누르세요.</div>
+      <div class="next-box">단계를 눌러 <b>넣는 값이 어디서 오는지</b>와 <b>언제 진행하나, 반복하나, 문제가 생기면</b>을 고릅니다. 고칠 것이 없으면 바로 아래 <b>다음: TEST 실행</b>을 누르세요.</div>
       <ul class="todos" id="resTodos"></ul>
       <div id="valueRows"><div id="stepRules"></div></div>
       <div class="card" id="cardLoopFile">
         <b>반복에 쓸 엑셀 또는 CSV 파일</b> <small class="muted">단계에서 '여러 건을 하나씩'을 고를 때만 필요합니다</small>
-        <label><small>첫 줄이 제목인 파일. 시험 실행에도 이 파일을 씁니다</small><input id="loopPath" placeholder="C:\자료\거래처_*.xlsx"></label>
+        <label><small>첫 줄이 제목인 파일. TEST 실행에도 이 파일을 씁니다</small><input id="loopPath" placeholder="C:\자료\거래처_*.xlsx"></label>
         <p class="muted small">파일 이름이 날마다 바뀌면 바뀌는 자리에 <b>*</b>를 적습니다. 예: <code>C:\자료\거래처_*.xlsx</code> → 그 폴더에서 이름이 맞는 파일 중 <b>가장 최근 파일</b>을 읽습니다.</p>
         <button class="ghost sm" id="btnHeaders">제목 줄 읽기</button> <span class="muted small" id="loopCols"></span>
       </div>
-      <p class="muted small" id="cardRebuild" hidden>바꾼 내용은 아래 <b>다음: 시험 실행</b>을 누를 때 코드에 들어갑니다 (이전 코드는 .studio/history 폴더에 남습니다).</p>
-      <div class="stage-nav"><button class="ghost" id="btnBackWork">← 2. 단계 만들기로 (단계 더하기, 빼기, 순서, 이름)</button><button class="primary" id="btnToTest">다음: 시험 실행 →</button></div>
+      <p class="muted small" id="cardRebuild" hidden>바꾼 내용은 아래 <b>다음: TEST 실행</b>을 누를 때 코드에 들어갑니다 (이전 코드는 .studio/history 폴더에 남습니다).</p>
+      <div class="stage-nav"><button class="ghost" id="btnBackWork">← 2. 단계 만들기로 (단계 더하기, 빼기, 순서, 이름)</button><button class="primary" id="btnToTest">다음: TEST 실행 →</button></div>
     </div>
 
-    <!-- 4 시험 실행과 고치기 -->
+    <!-- 4 TEST 실행과 고치기 -->
     <div data-st="4">
-      <div class="col-head"><h2>4. 시험 실행과 고치기</h2></div>
-      <div class="next-box"><b>시험 실행</b>을 눌러 처음부터 돌려 봅니다. 결과가 기대와 다르면 오른쪽 <b>고칠 점 적기</b>에 말로 적으세요. 다 맞으면 <b>다음: 완성</b>을 누릅니다.</div>
+      <div class="col-head"><h2>4. TEST 실행과 고치기</h2></div>
+      <div class="next-box"><b>TEST 실행</b>을 눌러 처음부터 돌려 봅니다. 결과가 기대와 다르면 오른쪽 <b>고칠 점 적기</b>에 말로 적으세요. 다 맞으면 <b>다음: 완성</b>을 누릅니다.</div>
       <div class="card">
-        <h3>시험 실행</h3>
-        <p class="muted" id="testHint">새 브라우저로 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다.</p>
+        <h3>TEST 실행</h3>
+        <p class="muted" id="testHint">새 브라우저로 처음부터 한 단계씩 실행합니다. TEST용 계정은 저장하지 않습니다.</p>
         <div id="testInputs"></div>
         <div id="testSecrets"></div>
         <label class="check-line wrap"><input type="checkbox" id="testReal"> <span>제출, 결재처럼 되돌릴 수 없는 버튼도 실제로 누르기<br><small>꺼 두면 그 버튼 직전에 멈춥니다 (안전)</small></span></label>
-        <button class="primary" id="btnTest">시험 실행</button>
+        <button class="primary" id="btnTest">TEST 실행</button>
         <ul class="test-list" id="testList"></ul>
         <div id="failBox" hidden>
           <b id="failCause"></b>
@@ -215,7 +216,7 @@
         <ul class="warns" id="propWarns"></ul>
         <div class="tabs" id="propTabs"><button data-pv="diff" class="on">바뀐 부분</button><button data-pv="code">새 코드 전체</button></div>
         <pre class="code" id="propView"></pre>
-        <div class="row"><button class="primary" id="btnApply">적용하고 시험 실행</button><button class="ghost" id="btnApplyOnly">적용만</button><button class="ghost" id="btnDiscard">버리기</button></div>
+        <div class="row"><button class="primary" id="btnApply">적용하고 TEST 실행</button><button class="ghost" id="btnApplyOnly">적용만</button><button class="ghost" id="btnDiscard">버리기</button></div>
       </div>
       <div class="stage-nav"><button class="ghost" data-go="3">← 3. 단계별 설정으로</button><button class="primary" data-go="5">다음: 완성 →</button></div>
     </div>
@@ -235,7 +236,7 @@
         <div class="tabs" id="fileTabs"></div>
         <pre class="code" id="fileView"></pre>
       </div>
-      <div class="stage-nav"><button class="ghost" data-go="4">← 4. 시험 실행으로</button></div>
+      <div class="stage-nav"><button class="ghost" data-go="4">← 4. TEST 실행으로</button></div>
     </div>
   </section>
 
@@ -256,7 +257,7 @@
     <div data-st="4">
       <div class="card" id="cardDraft">
         <h3>고칠 점 적기</h3>
-        <p class="muted">시험해 보고 더 고쳐야 할 것을 말로 적으면 LLM이 코드를 고칩니다. 바뀌는 부분을 먼저 보여 주고, 적용하면 다시 시험 실행합니다. 넣었던 값과 비밀번호는 LLM에 보내지 않습니다.</p>
+        <p class="muted">TEST해 보고 더 고쳐야 할 것을 말로 적으면 LLM이 코드를 고칩니다. 바뀌는 부분을 먼저 보여 주고, 적용하면 다시 TEST 실행합니다. 넣었던 값과 비밀번호는 LLM에 보내지 않습니다.</p>
         <textarea id="taskDesc" rows="6" placeholder="예:&#10;- 조회 결과가 없으면 '데이터 없음'으로 끝내 줘&#10;- 금액 합계를 계산해서 결과로 돌려줘&#10;- 저장한 뒤 '저장되었습니다' 글자가 보이는지 확인해 줘"></textarea>
         <button class="primary" id="btnDraft">적은 대로 고쳐 달라고 하기</button>
         <button class="ghost" id="btnRepair" hidden>적지 않고, 실패한 단계를 LLM이 알아서 고치기</button>
@@ -313,8 +314,8 @@
       <option value="paste">채팅창 붙여 넣기</option><option value="none">LLM 쓰지 않기</option></select></label>
     <div class="check" id="checkOut"></div>
     <div class="row">
-      <button type="button" class="primary" id="btnCfgSave">저장하고 연결 시험</button>
-      <button type="button" class="ghost" id="btnCfgCheck">연결 시험만</button>
+      <button type="button" class="primary" id="btnCfgSave">저장하고 연결 TEST</button>
+      <button type="button" class="ghost" id="btnCfgCheck">연결 TEST만</button>
       <button value="close" class="ghost">닫기</button>
     </div>
     <p class="muted small" id="cfgPath"></p>

@@ -1,4 +1,4 @@
-"""앱 시험: 엔진 + 앱 서버를 띄우고, 실제 브라우저로 앱 화면을 눌러 과제를 끝까지 만든다.
+"""앱 TEST: 엔진 + 앱 서버를 띄우고, 실제 브라우저로 앱 화면을 눌러 과제를 끝까지 만든다.
 
 업무 화면 브라우저(엔진)와 앱 화면 브라우저(사람 역할)를 각각 띄운다. 둘 다 창 없이(headless) 돈다.
 """
@@ -66,7 +66,7 @@ def _shot(page, tmp_path, name):
 def test_guide_in_app(app, ui, shop_url, tmp_path):
     page = ui
     page.goto(app["url"])
-    page.fill("input[name=name]", "쇼핑몰 시험")
+    page.fill("input[name=name]", "쇼핑몰 TEST")
     page.fill("input[name=url]", shop_url + "/index.html")
     page.fill("input[name=system]", "SHOP")
     page.fill("input[name=out]", str(tmp_path / "task"))
@@ -92,6 +92,7 @@ def test_guide_in_app(app, ui, shop_url, tmp_path):
     page.wait_for_function("document.querySelectorAll('#stepList > li').length === 1")
 
     # 2단계: 화면 요소 목록에서 직접 고르기 (LLM 없이)
+    page.click("#elBox > summary")
     page.click("#btnEls")
     page.wait_for_selector("#elList input[data-val]")
     page.fill("#elFilter", "선택상자")
@@ -116,27 +117,27 @@ def test_guide_in_app(app, ui, shop_url, tmp_path):
     assert page.locator("#stepList > li").count() == 2
     _shot(page, tmp_path, "4_steps")
 
-    # 코드 만들기 -> 결과 화면 -> 시험 실행
+    # 코드 만들기 -> 결과 화면 -> TEST 실행
     page.click("#btnSave")
     page.wait_for_selector("#viewResult:not([hidden])")
     code = page.text_content("#fileView")
     assert "with step('2. 가격 높은 순 정렬')" in code and "secret_sauce" not in code and "Add_to_cart" not in code
-    page.click("#btnToTest")  # 3. 단계별 설정 -> 4. 시험 실행
+    page.click("#btnToTest")  # 3. 단계별 설정 -> 4. TEST 실행
     page.wait_for_selector("#btnTest", state="visible")
     page.fill("#testSecrets input[data-f=user]", "standard_user")
     page.fill("#testSecrets input[data-f=password]", "secret_sauce")
     page.click("#btnTest")
     page.wait_for_selector("#testList li", timeout=120000)
-    page.wait_for_function("document.querySelector('#testList').textContent.includes('시험 실행')", timeout=120000)
+    page.wait_for_function("document.querySelector('#testList').textContent.includes('TEST 실행')", timeout=120000)
     _shot(page, tmp_path, "5_result")
-    assert "시험 실행 성공" in page.inner_text("#testList"), page.inner_text("#testList")
+    assert "TEST 실행 성공" in page.inner_text("#testList"), page.inner_text("#testList")
     assert "secret_sauce" not in json.dumps(_get(app, "/api/state"), ensure_ascii=False)
 
 
 def test_record_in_app(app, ui, shop_url, tmp_path):
     page = ui
     page.goto(app["url"])
-    page.fill("input[name=name]", "녹화 시험")
+    page.fill("input[name=name]", "녹화 TEST")
     page.fill("input[name=url]", shop_url + "/index.html")
     page.fill("input[name=system]", "SHOP")
     page.fill("input[name=out]", str(tmp_path / "rec"))

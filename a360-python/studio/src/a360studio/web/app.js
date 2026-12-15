@@ -52,15 +52,15 @@
   }
 
   // ---- 그리기 --------------------------------------------------------------------
-  let stage = 3;  // 결과 화면 안의 단계: 3 단계별 설정, 4 시험 실행과 고치기, 5 완성
+  let stage = 3;  // 결과 화면 안의 단계: 3 단계별 설정, 4 TEST 실행과 고치기, 5 완성
   function showStage() {
     document.querySelectorAll("#viewResult [data-st]").forEach((el) => { el.hidden = Number(el.dataset.st) !== stage; });
     if (stage === 5 && S.result) {
       const t = S.test, ok = t && !t.running && (t.ok || t.stopped);
       $("doneBox").innerHTML = ok
-        ? (t.stopped ? "<b>제출 직전까지 시험에 성공한 과제입니다.</b> 되돌릴 수 없는 버튼은 아직 실제로 눌러 보지 않았습니다. 아래 폴더를 A360에서 돌리면 됩니다."
-                     : "<b>시험 실행에 성공한 과제입니다.</b> 아래 폴더를 A360에서 돌리면 됩니다.")
-        : "<b>아직 시험 실행에 성공하지 않았습니다.</b> 4. 시험 실행으로 돌아가 먼저 돌려 보는 것이 좋습니다.";
+        ? (t.stopped ? "<b>제출 직전까지 TEST에 성공한 과제입니다.</b> 되돌릴 수 없는 버튼은 아직 실제로 눌러 보지 않았습니다. 아래 폴더를 A360에서 돌리면 됩니다."
+                     : "<b>TEST 실행에 성공한 과제입니다.</b> 아래 폴더를 A360에서 돌리면 됩니다.")
+        : "<b>아직 TEST 실행에 성공하지 않았습니다.</b> 4. TEST 실행으로 돌아가 먼저 돌려 보는 것이 좋습니다.";
     }
   }
   async function goStage(n) {
@@ -79,7 +79,7 @@
 
   function render(prev) {
     const p = S.project;
-    $("projName").textContent = p ? `${p.name} · ${p.mode === "record" ? "시연 녹화" : "말로 지시하기"}${p.targets && p.targets.length > 1 ? " · 대상 " + p.targets.length + "개" : ""}` : "";
+    $("projName").textContent = p ? `${p.name} · ${p.mode === "record" ? "직접 해 보이기" : "말로 시키기"}${p.targets && p.targets.length > 1 ? " · 대상 " + p.targets.length + "개" : ""}` : "";
     $("btnNew").hidden = !p;
     $("busy").hidden = !S.busy;
     $("busyText").textContent = S.busy || "";
@@ -169,10 +169,10 @@
       }
     }
     if (S.phase === "executed") $("didList").innerHTML = ((S.pending && S.pending.did) || []).map((d) => `<li>${esc(d)}</li>`).join("");
-    // 직접 고르기 목록은 말로 지시하기에서만 쓴다. 화면이 바뀔 때마다 알아서 다시 불러온다
+    // 직접 고르기 목록은 말로 시키기에서만 쓴다. 화면이 바뀔 때마다 알아서 다시 불러온다
     $("elBox").hidden = rec || !live;
     const elsKey = [S.project.out, (S.steps || []).length, (S.targets || []).filter((t) => t.active).map((t) => t.name).join(), S.screen?.url, S.phase].join("|");
-    if (!rec && live && S.phase === "guiding" && !S.busy && elsKey !== autoEls) { autoEls = elsKey; cmd("elements"); }
+    if (!rec && live && $("elBox").open && S.phase === "guiding" && !S.busy && elsKey !== autoEls) { autoEls = elsKey; cmd("elements"); }
     // 읽어 둔 값: 넣을 글자 칸에서 고를 수 있게
     const names = [...new Set((S.steps || []).flatMap((st) => st.actions).map((a) => (/값 읽기: .*-> '([^']+)'/.exec(a) || [])[1]).filter(Boolean))];
     $("varList").innerHTML = names.map((n) => `<option value="{{var:${esc(n)}}}">읽어 둔 값 '${esc(n)}'</option>`).join("");
@@ -260,8 +260,8 @@
 
   function renderResult() {
     $("testHint").textContent = S.project && (S.project.targets || []).some((t) => t.kind === "desktop")
-      ? "프로그램을 처음 화면으로 돌려 놓은 뒤 누르세요. 새 브라우저와 실제 프로그램에서 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다."
-      : "새 브라우저로 처음부터 한 단계씩 실행합니다. 시험용 계정은 저장하지 않습니다.";
+      ? "프로그램을 처음 화면으로 돌려 놓은 뒤 누르세요. 새 브라우저와 실제 프로그램에서 처음부터 한 단계씩 실행합니다. TEST용 계정은 저장하지 않습니다."
+      : "새 브라우저로 처음부터 한 단계씩 실행합니다. TEST용 계정은 저장하지 않습니다.";
     const r = S.result;
     $("resDir").textContent = r.dir;
     $("resTodos").innerHTML = (r.todos || []).map((t) => `<li>확인 필요: ${esc(t)}</li>`).join("");
@@ -269,8 +269,8 @@
     $("fileView").textContent = r.files[fileTab] || "";
     const secKey = JSON.stringify(r.secrets || []);
     if ($("testSecrets").dataset.key !== secKey) $("testSecrets").dataset.key = secKey, $("testSecrets").innerHTML = (r.secrets || []).map((s) => `
-      <label>${esc(s)} 시험 계정 ID<input data-sec="${esc(s)}" data-f="user" autocomplete="off"></label>
-      <label>${esc(s)} 시험 비밀번호<input data-sec="${esc(s)}" data-f="password" type="password" autocomplete="off"></label>`).join("");
+      <label>${esc(s)} TEST 계정 ID<input data-sec="${esc(s)}" data-f="user" autocomplete="off"></label>
+      <label>${esc(s)} TEST 비밀번호<input data-sec="${esc(s)}" data-f="password" type="password" autocomplete="off"></label>`).join("");
     $("sysName").textContent = (r.secrets || [])[0] || (S.project.system || "시스템 이름");
     $("cardRebuild").hidden = !r.dirty;
     renderPlanEdit();
@@ -288,7 +288,7 @@
     const word = (s) => (s.ok === null ? "실행 중" : s.ok ? "성공" : "실패");
     const last = !t || t.running ? "" : t.stopped
       ? `<li class="ok"><b>제출 직전까지 성공</b><br>'${esc(t.stopped_at || "")}' 단계의 되돌릴 수 없는 버튼은 누르지 않고 멈췄습니다. 끝까지 해 보려면 위 체크를 켜고 다시 실행하세요.</li>`
-      : `<li class="${t.ok ? "ok" : "bad"}"><b>${t.ok ? "시험 실행 성공" : "시험 실행 실패"}</b>${t.error ? "<br>" + esc(t.error) : ""}</li>`;
+      : `<li class="${t.ok ? "ok" : "bad"}"><b>${t.ok ? "TEST 실행 성공" : "TEST 실행 실패"}</b>${t.error ? "<br>" + esc(t.error) : ""}</li>`;
     $("testList").innerHTML = !t ? "" :
       t.steps.map((s) => `<li class="${cls(s)}">${word(s)} · ${esc(s.name)}${s.error ? "<br>" + esc(s.error) : ""}</li>`).join("") + last;
     $("btnRepair").hidden = !(t && t.can_repair);
@@ -322,7 +322,7 @@
     rows.forEach((a) => {
       let ctl = "", sub = "";
       if (a.do === "click") {
-        ctl = `<label class="check-line"><input type="checkbox" data-crit="${esc(a.id)}" ${a.critical ? "checked" : ""}> 되돌릴 수 없는 버튼 <small>시험 실행 때 누르기 직전에 멈춥니다</small></label>`;
+        ctl = `<label class="check-line"><input type="checkbox" data-crit="${esc(a.id)}" ${a.critical ? "checked" : ""}> 되돌릴 수 없는 버튼 <small>TEST 실행 때 누르기 직전에 멈춥니다</small></label>`;
       } else if (a.do === "read") {
         ctl = `<input data-var="${esc(a.id)}" value="${esc(a.var || "")}" placeholder="이름 (예: 금액)" title="읽은 값의 이름. bot에 돌려주는 결과의 이름이기도 합니다">
           <select data-what="${esc(a.id)}"><option value="text" ${a.what !== "table" && !a.match ? "selected" : ""}>글자 (누른 자리)</option><option value="row" ${a.what !== "table" && a.match ? "selected" : ""}>표에서 줄을 찾아서</option><option value="table" ${a.what === "table" ? "selected" : ""}>표 전체</option></select>`;
@@ -489,7 +489,7 @@
     cmd("set_plan", { conds });
   });
 
-  // ---- 시험 입력값 -----------------------------------------------------------------
+  // ---- TEST 입력값 -----------------------------------------------------------------
   function renderTestInputs() {
     const inputs = S.result.inputs || {};
     const key = JSON.stringify([Object.keys(inputs), S.result.input_labels]);
@@ -497,7 +497,7 @@
     if (box.dataset.key === key) return;
     box.dataset.key = key;
     box.innerHTML = Object.keys(inputs).map((k) =>
-      `<label>${esc((S.result.input_labels || {})[k] || k)} <small>시험에 쓸 값 · 입력 이름 ${esc(k)}</small><input data-inp="${esc(k)}" value="${esc(inputs[k])}" autocomplete="off"></label>`).join("");
+      `<label>${esc((S.result.input_labels || {})[k] || k)} <small>TEST에 쓸 값 · 입력 이름 ${esc(k)}</small><input data-inp="${esc(k)}" value="${esc(inputs[k])}" autocomplete="off"></label>`).join("");
   }
   const testInputs = () => {
     const out = {};
@@ -564,7 +564,7 @@
   $("btnAddDesk").onclick = () => addTargetRow("desktop");
   addTargetRow("web");
 
-  // 작업 화면의 대상: 누르면 그 대상으로 바꾼다 (말로 지시하기). 녹화 중에는 마지막으로 만진 대상이 표시된다
+  // 작업 화면의 대상: 누르면 그 대상으로 바꾼다 (말로 시키기). 녹화 중에는 마지막으로 만진 대상이 표시된다
   $("targetChips").addEventListener("click", (ev) => {
     const b = ev.target.closest("button[data-name]");
     if (b && S.project.mode !== "record") cmd("use_target", { name: b.dataset.name });
@@ -616,6 +616,7 @@
   };
   $("btnShot").onclick = () => cmd("shot");
   $("btnEls").onclick = () => cmd("elements");
+  $("elBox").addEventListener("toggle", () => { if ($("elBox").open) render(); });
   $("elFilter").addEventListener("input", () => renderElements());
   $("elList").addEventListener("click", (ev) => {
     const b = ev.target.closest("button[data-act]");
@@ -729,7 +730,7 @@
     return cfg;
   }
   async function runCheck() {
-    $("checkOut").innerHTML = '<div class="muted">연결을 시험하는 중... (최대 몇 분)</div>';
+    $("checkOut").innerHTML = '<div class="muted">연결을 TEST하는 중... (최대 몇 분)</div>';
     await cmd("llm_check");
     const until = Date.now() + 600000;
     const before = JSON.stringify(S.llm_check);

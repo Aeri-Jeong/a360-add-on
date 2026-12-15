@@ -2,7 +2,7 @@
 
 구조
     DesktopHub      등록한 프로그램들의 이벤트를 모으고, 화면 요소와 조작을 프로그램 이름으로 나눠 준다 (session.MultiSession이 씀)
-    backend         실제 화면을 다루는 부분. UiaBackend는 pywinauto(UI Automation)를 쓴다. 시험에서는 가짜 backend를 넣는다.
+    backend         실제 화면을 다루는 부분. UiaBackend는 pywinauto(UI Automation)를 쓴다. TEST에서는 가짜 backend를 넣는다.
 
 화면 위치는 "win://프로그램 이름/창 제목"으로 적는다 (웹의 주소 자리).
 
@@ -124,7 +124,7 @@ def parse_controls_dump(text: str) -> list[dict[str, Any]]:
         seen.add(m.group(1))
         if ct == "Text" and not args.get("title"):
             continue
-        # 입력칸의 title은 이름이 아니라 그때 들어 있던 값(시험 입력, 로그인 ID)이다. 읽지 않는다
+        # 입력칸의 title은 이름이 아니라 그때 들어 있던 값(TEST 입력, 로그인 ID)이다. 읽지 않는다
         title = "" if ct in EDITABLE else args.get("title", "")
         facts = make_facts(ct, title, args.get("auto_id", ""), args.get("class_name", ""))
         facts["idx"] = len(out)

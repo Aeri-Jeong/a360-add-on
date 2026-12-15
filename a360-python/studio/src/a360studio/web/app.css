@@ -229,7 +229,7 @@ pre.code.small { min-height: 0; }
 .stepq .q.acts ul { margin: 0 0 6px; padding-left: 18px; color: var(--muted); }
 #btnBackWork, #btnResume { width: 100%; }
 
-/* 결과 화면의 단계 (3 설정, 4 시험, 5 완성) */
+/* 결과 화면의 단계 (3 설정, 4 TEST, 5 완성) */
 #viewResult [data-st][hidden] { display: none !important; }
 #viewResult [data-st] { display: flex; flex-direction: column; gap: 12px; }
 #viewResult [data-st] > * { flex-shrink: 0; }
@@ -247,3 +247,8 @@ label.ins[hidden] { display: none; }
 #btnRepair { margin-top: 8px; width: 100%; }
 #panelClosed button { width: 100%; }
 .stage-nav button, .stage-nav #btnBackWork { flex: none; width: auto; white-space: nowrap; }
+
+/* 말로 시키기 화면의 접어 둔 부분 (값 읽기, 화면 요소 고르기) */
+details.more { margin-top: 10px; border-top: 1px solid #e3e6ea; padding-top: 8px; }
+details.more > summary { cursor: pointer; font-weight: 600; font-size: 14px; padding: 4px 0; }
+details.more > summary small { color: var(--muted, #667); font-weight: normal; margin-left: 6px; }

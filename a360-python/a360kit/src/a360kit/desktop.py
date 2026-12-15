@@ -101,7 +101,7 @@ class Window:
         el = self.locate(key)
         if critical:
             self.ctx.log.info("critical_click", target=str(key))
-            stop_before_critical(str(key))  # 시험 실행에서는 여기서 멈춘다
+            stop_before_critical(str(key))  # TEST 실행에서는 여기서 멈춘다
         self.front()
         el.click_input(**kw)
 
