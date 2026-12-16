@@ -65,7 +65,7 @@ def render_doc(b: Any, *, task_name: str, targets: list[dict[str, Any]] | None, 
     li = names.index(lp["from"]) if lp.get("from") in names else -1
     lj = names.index(lp["to"]) if lp.get("to") in names else li
     out = [f"# {task_name} 과제 설명서", "",
-           f"A360 스튜디오 {__version__}가 자동으로 만든 문서입니다. 스튜디오에서 단계나 설정을 바꾸면 다시 만들어집니다.",
+           f"A360 스튜디오({__version__})가 자동으로 만든 문서입니다. 스튜디오에서 단계나 설정을 바꾸면 다시 만들어집니다.",
            "4번 화면의 '고칠 점 적기'로 LLM이 코드를 고친 경우에는 이 문서와 코드(main.py)가 다를 수 있으니 코드를 기준으로 봅니다.", "",
            "## 무엇을 하는 과제인가", "",
            str(plan.get("about") or "").strip() or ("(설명을 적지 않았습니다. 단계 순서: " + " -> ".join(names) + ")" if names else "(단계가 없습니다)"), ""]
