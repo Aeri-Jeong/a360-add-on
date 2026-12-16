@@ -77,6 +77,7 @@ class Page:
         timeout_ms를 안 주면 기본 대기 시간(환경 변수 A360KIT_TIMEOUT_MS, 기본 15초)만큼 기다린다.
         후보를 차례로 나눠 기다리지 않고, 전체 시간 동안 모든 후보를 같이 지켜본다 (느린 화면에서 헛되이 실패하지 않게).
         """
+        _focus_video(self.raw)
         import time as _t
 
         if self.selectors is None or not _STORE_KEY.match(key_or_selector):
@@ -168,6 +169,7 @@ class Page:
             visible 이 셀렉터 키(또는 셀렉터)의 요소가 보여야 함
             value   (셀렉터 키, 값): 입력칸이나 선택 상자의 현재 값이 이것이어야 함. 예: 회사 코드를 제대로 골랐는지
         """
+        _focus_video(self.raw)
         import time as _t
 
         def match(want: str, got: str) -> bool:
@@ -362,6 +364,13 @@ class Page:
         return getattr(self.raw, name)
 
 
+def _focus_video(raw: Any) -> None:
+    """TEST 영상: 지금 조작하는 탭의 화면을 담게 한다 (영상을 안 찍을 때는 아무 일도 하지 않는다)."""
+    rec = getattr(raw.context, "_a360_recorder", None)
+    if rec is not None:
+        rec.focus(raw)
+
+
 def open(ctx: TaskContext, url: str | None = None, *, selectors: SelectorProvider | None = None,
          headless: bool = False, browser: str = "chromium", channel: str | None = None,
          trace: bool = True) -> Page:
@@ -386,6 +395,15 @@ def open(ctx: TaskContext, url: str | None = None, *, selectors: SelectorProvide
         opts["executable_path"] = os.environ["A360KIT_BROWSER_EXECUTABLE"]
     br = getattr(pw, browser).launch(**opts)
     bctx = br.new_context()
+    # 스튜디오의 TEST 실행: 브라우저 화면을 영상으로 남긴다 (끝까지 성공한 TEST만 과제 폴더에 둔다). 브라우저를 닫을 때 파일이 완성된다
+    recorder = None
+    video_dir = os.environ.get("A360KIT_RECORD_VIDEO_DIR")
+    if video_dir and browser == "chromium":
+        from .video import ScreenRecorder
+
+        n_video = len(list(Path(video_dir).glob("*.avi"))) + 1 if Path(video_dir).is_dir() else 1
+        recorder = ScreenRecorder(bctx, Path(video_dir) / f"screen_{n_video}.avi")
+        bctx._a360_recorder = recorder
     if trace:
         bctx.tracing.start(screenshots=True, snapshots=True, sources=False)
     raw = bctx.new_page()
@@ -409,6 +427,8 @@ def open(ctx: TaskContext, url: str | None = None, *, selectors: SelectorProvide
 
     def cleanup() -> None:
         try:
+            if recorder is not None:
+                recorder.close()
             br.close()
         finally:
             pw.stop()

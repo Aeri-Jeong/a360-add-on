@@ -252,3 +252,9 @@ label.ins[hidden] { display: none; }
 details.more { margin-top: 10px; border-top: 1px solid #e3e6ea; padding-top: 8px; }
 details.more > summary { cursor: pointer; font-weight: 600; font-size: 14px; padding: 4px 0; }
 details.more > summary small { color: var(--muted, #667); font-weight: normal; margin-left: 6px; }
+
+/* 과제 설명과 성공 기준 */
+#doneBox2 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+#doneBox2 span { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#doneBox2 span[hidden] { display: none; }
+#doneBox2 select, #doneBox2 input { width: auto; margin-top: 0; }

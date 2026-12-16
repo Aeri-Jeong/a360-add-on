@@ -489,7 +489,7 @@ class Engine:
         """결과 화면에 보여 줄 것: 파일, 조작 목록(값 정하기), 단계 이름(반복, 조건), 읽은 값 이름."""
         out = Path(self.project["out"])
         res = dict(res if res is not None else (self.state.get("result") or {"dir": str(out), "todos": []}))
-        res["files"] = {n: (out / n).read_text(encoding="utf-8") for n in ("main.py", "selectors.json", "input.sample.json")
+        res["files"] = {n: (out / n).read_text(encoding="utf-8") for n in ("main.py", "selectors.json", "input.sample.json", "과제_설명서.md")
                         if (out / n).exists()}
         sample = json.loads(res["files"].get("input.sample.json") or "{}")
         res["secrets"] = list((sample.get("secrets") or {}).keys())
@@ -594,6 +594,24 @@ class Engine:
                 if retries or action != "stop":
                     errs[name] = {"retries": retries, "action": action}
             self.work.plan["errors"] = errs
+        if "done" in b:  # 과제 맨 끝에서 끝났는지 확인하는 성공 기준
+            d = b["done"] or {}
+            if d.get("when") == "text" and str(d.get("text") or "").strip():
+                self.work.plan["done"] = {"when": "text", "text": str(d["text"]).strip(), **({"target": d["target"]} if d.get("target") else {})}
+            elif d.get("when") == "exists" and d.get("key"):
+                self.work.plan["done"] = {"when": "exists", "key": d["key"]}
+            elif d.get("when") == "value" and d.get("var"):
+                self.work.plan["done"] = {"when": "value", "var": str(d["var"]),
+                                          "op": d.get("op") if d.get("op") in ("eq", "ne", "contains", "ge", "le") else "eq",
+                                          "value": str(d.get("value") if d.get("value") is not None else "")}
+            else:
+                self.work.plan.pop("done", None)
+        if "about" in b:  # 과제 설명서 맨 위에 들어가는 한두 문장
+            about = str(b["about"] or "").strip()[:500]
+            if about:
+                self.work.plan["about"] = about
+            else:
+                self.work.plan.pop("about", None)
         self._publish(dirty=True)
 
     def cmd_excel_headers(self, b: dict[str, Any]) -> None:
@@ -728,6 +746,7 @@ class Engine:
                         "cause": cause, "hint": hint, "failed_step": err.get("step") if err and not stopped else None,
                         "shot": time.time() if self._fail_shot else None,
                         "result": res.get("result") if res.get("status") == "success" else None,
+                        "videos": res.get("videos") or [],
                         "can_repair": not ok and bool(err) and err.get("kind") != "business"})
         if inputs:
             self._publish(dirty=bool((self.state.get("result") or {}).get("dirty")))

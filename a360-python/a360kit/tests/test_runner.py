@@ -161,3 +161,26 @@ def test_data_latest_picks_newest_matching_file(tmp_path):
     assert data.latest(tmp_path / "거래처_20261212.csv").name == "거래처_20261212.csv"  # *가 없으면 그대로
     with pytest.raises(FileNotFoundError, match="이름이 맞는 파일이 없습니다"):
         data.latest(tmp_path / "없음_*.csv")
+
+
+def test_avi_writer_keeps_timing_and_last_frame_per_slot(tmp_path):
+    """TEST 영상: JPEG 그림을 고정 속도 AVI로 쓴다. 그림이 없던 동안은 빈 조각, 같은 칸에는 마지막 그림."""
+    import struct
+
+    from a360kit.video import AviWriter
+
+    def jpeg(tag: bytes) -> bytes:  # 크기 정보(SOF0)만 있는 가짜 JPEG. 64x48
+        return b"\xff\xd8\xff\xc0\x00\x11\x08" + struct.pack(">HH", 48, 64) + b"\x03" + b"\0" * 9 + tag + b"\xff\xd9"
+
+    w = AviWriter(tmp_path / "a.avi", fps=5)
+    assert not w.close()  # 그림이 없으면 파일도 없다
+    w.add(jpeg(b"A"), 100.0)
+    w.add(jpeg(b"B"), 100.05)   # 같은 칸: B가 남는다
+    w.add(jpeg(b"C"), 101.0)    # 1초 뒤: 사이 4칸은 빈 조각
+    assert w.close(101.5)
+    raw = (tmp_path / "a.avi").read_bytes()
+    assert raw[:4] == b"RIFF" and raw[8:12] == b"AVI " and struct.unpack("<I", raw[4:8])[0] == len(raw) - 8
+    assert struct.unpack("<I", raw[48:52])[0] == 8 and struct.unpack("<II", raw[64:72]) == (64, 48)  # 칸 수, 크기
+    sizes = [n for n, in struct.iter_unpack("<I", b"".join(raw[i + 12:i + 16] for i in range(raw.index(b"idx1") + 8, len(raw), 16)))]
+    assert [bool(n) for n in sizes] == [True, False, False, False, False, True, False, False]
+    assert b"B\xff\xd9" in raw and b"A\xff\xd9" not in raw

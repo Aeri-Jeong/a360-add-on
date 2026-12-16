@@ -65,6 +65,9 @@ def _ident(name: str) -> str:
     return re.sub(r"\W", "_", name)
 
 
+DONE_STEP = "끝났는지 확인"
+
+
 class _Gen:
     """조작 하나를 코드 줄로 바꾸는 공통 부분 (사이트 하나짜리 코드와 여러 대상 코드가 같이 쓴다)."""
 
@@ -218,6 +221,34 @@ class _Gen:
                 return f"{val!r} in {got}", say
             return f"{got} {'!=' if op == 'ne' else '=='} {val!r}", say
         return None
+
+    def done_lines(self, var_of: Any, text_var: Any) -> list[str]:
+        """과제 맨 끝의 '끝났는지 확인' (성공 기준). 안 맞으면 성공으로 끝내지 않고 멈춘다.
+
+        plan["done"]: {when: text, text, target} | {when: exists, key} | {when: value, var, op, value}
+        text_var(대상 이름) -> 그 사이트의 page 변수 이름 (없으면 None).
+        """
+        c = self.plan.get("done") or {}
+        when = c.get("when")
+        if when == "text" and str(c.get("text") or "").strip():
+            v = text_var(c.get("target"))
+            if not v:
+                self.todos.append("성공 기준의 '화면 글자 확인'은 사이트에서만 됩니다. 코드에 넣지 않았습니다")
+                return []
+            return ["", f"with step({DONE_STEP!r}):", f"    {v}.expect(text={str(c['text']).strip()!r})  # 이 글자가 보여야 성공"]
+        if when == "exists" and c.get("key"):
+            self.uses_business = True
+            return ["", f"with step({DONE_STEP!r}):",
+                    f"    if not {var_of(c['key'])}.exists({c['key']!r}, "
+                    f"{'timeout_s=10' if var_of(c['key']).startswith('win') else 'timeout_ms=10000'}):  # 이 요소가 보여야 성공",
+                    f"        raise BusinessError({'성공 기준에 맞지 않습니다: 요소 ' + c['key'] + '이(가) 보이지 않음'!r}, code=\"NOT_DONE\")"]
+        if when == "value":
+            expr = self._cond_expr(c, var_of)
+            if expr:
+                self.uses_business = True
+                return ["", f"with step({DONE_STEP!r}):", f"    if not ({expr[0]}):  # {expr[1]}만 성공",
+                        f"        raise BusinessError({'성공 기준에 맞지 않습니다: ' + expr[1] + '가 아님'!r}, code=\"NOT_DONE\")"]
+        return []
 
     def step_open(self, num: int, name: str, in_loop: bool, var_of: Any,
                   acts: list[dict[str, Any]] | None = None) -> list[tuple[str, bool]]:
@@ -460,6 +491,8 @@ def render_multi(b: Builder, *, mode: str, task_name: str, targets: list[dict[st
     if title_changed:
         todos.append("창 제목이 main.py의 title_re에 들어갑니다. 사용자 이름, 문서 이름처럼 매번 달라지거나 남기면 안 되는 글자는 지워 주세요")
     depth = 0
+    for ln in g.done_lines(var_of_key, lambda t: var.get(t if t in opened and t in webs else next((n for n in reversed(opened) if n in webs), ""))):
+        emit(ln, 1)
     emit("", 1)
     emit('return {"status": "done", **values}' if g.uses_values else 'return {"status": "done"}', 1)
 
@@ -595,6 +628,8 @@ def render(b: Builder, *, mode: str, task_name: str, targets: list[dict[str, Any
     if not b.actions:
         todos.append("녹화된 조작이 없습니다")
     depth = 0
+    for ln in g.done_lines(lambda key: "page", lambda t: "page"):
+        emit(ln, 1)
     emit("", 1)
     emit('return {"status": "done", **values}' if g.uses_values else 'return {"status": "done"}', 1)
 
@@ -653,6 +688,9 @@ def write_task(b: Builder, out_dir: Path, *, mode: str = "record", task_name: st
         shutil.copy2(main, hist / f"main_{_time.strftime('%Y%m%d_%H%M%S')}_before_rebuild.py")
         todos.append("main.py를 새로 만들었습니다. 이전 코드(LLM이 쓴 것 포함)는 .studio/history 폴더에 남겼습니다")
     main.write_text(src, encoding="utf-8")
+    from .docgen import write_doc
+
+    write_doc(b, out_dir, task_name=task_name, targets=targets, plan=plan, inputs=inputs, mode=mode)
     (out_dir / "pyrunner_run.py").write_text(PYRUNNER_BRIDGE, encoding="utf-8")
     (out_dir / "selectors.json").write_text(json.dumps(b.selectors, ensure_ascii=False, indent=2), encoding="utf-8")
     sys_name = next(iter(b.selectors)).split(".")[0] if b.selectors else "SYSTEM"

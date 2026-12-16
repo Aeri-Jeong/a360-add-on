@@ -176,7 +176,7 @@
     <!-- 3 단계별 설정 -->
     <div data-st="3">
       <div class="col-head"><h2>3. 단계별 설정</h2></div>
-      <div class="next-box">단계를 눌러 <b>넣는 값이 어디서 오는지</b>와 <b>언제 진행하나, 반복하나, 문제가 생기면</b>을 고릅니다. 고칠 것이 없으면 바로 아래 <b>다음: TEST 실행</b>을 누르세요.</div>
+      <div class="next-box">단계를 눌러 <b>넣는 값이 어디서 오는지</b>와 <b>언제 진행하나, 반복하나, 문제가 생기면</b>을 고릅니다. 맨 아래에서 <b>과제 설명과 성공 기준</b>을 적습니다. 고칠 것이 없으면 바로 아래 <b>다음: TEST 실행</b>을 누르세요.</div>
       <ul class="todos" id="resTodos"></ul>
       <div id="valueRows"><div id="stepRules"></div></div>
       <div class="card" id="cardLoopFile">
@@ -184,6 +184,17 @@
         <label><small>첫 줄이 제목인 파일. TEST 실행에도 이 파일을 씁니다</small><input id="loopPath" placeholder="C:\자료\거래처_*.xlsx"></label>
         <p class="muted small">파일 이름이 날마다 바뀌면 바뀌는 자리에 <b>*</b>를 적습니다. 예: <code>C:\자료\거래처_*.xlsx</code> → 그 폴더에서 이름이 맞는 파일 중 <b>가장 최근 파일</b>을 읽습니다.</p>
         <button class="ghost sm" id="btnHeaders">제목 줄 읽기</button> <span class="muted small" id="loopCols"></span>
+      </div>
+      <div class="card" id="cardDone">
+        <b>과제 설명과 성공 기준</b> <small class="muted">넘겨받는 사람이 읽을 과제 설명서(과제_설명서.md)에 들어갑니다</small>
+        <label>이 과제가 하는 일 <small>한두 문장. 비워도 됩니다</small><textarea id="aboutText" rows="2" placeholder="예: 매일 아침 ERP에서 전날 매출을 조회해 엑셀로 내려받는다"></textarea></label>
+        <label>끝났는지 어떻게 확인하나요? <small>맨 끝에서 한 번 확인합니다. 안 맞으면 성공으로 끝내지 않고 멈춥니다</small>
+          <select id="doneWhen"><option value="">따로 확인 안 함 (오류 없이 끝나면 성공)</option><option value="text">화면에 이 글자가 보이면 성공</option><option value="exists">이 요소가 보이면 성공</option><option value="value">읽은 값이 조건에 맞으면 성공</option></select></label>
+        <div class="qa" id="doneBox2">
+          <span data-d="text" hidden><select id="doneTarget"></select> <input id="doneText" placeholder="예: 저장되었습니다"></span>
+          <span data-d="exists" hidden><select id="doneKey"></select></span>
+          <span data-d="value" hidden><select id="doneVar"></select> 이(가) <input id="doneVal" placeholder="비교할 값 (예: PASS)"> <select id="doneOp"></select></span>
+        </div>
       </div>
       <p class="muted small" id="cardRebuild" hidden>바꾼 내용은 아래 <b>다음: TEST 실행</b>을 누를 때 코드에 들어갑니다 (이전 코드는 .studio/history 폴더에 남습니다).</p>
       <div class="stage-nav"><button class="ghost" id="btnBackWork">← 2. 단계 만들기로 (단계 더하기, 빼기, 순서, 이름)</button><button class="primary" id="btnToTest">다음: TEST 실행 →</button></div>

@@ -605,8 +605,8 @@ def action_text(a: dict[str, Any], selectors: dict[str, Any], multi: bool = Fals
 
 
 def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, timeout: int = 600,
-             on_event: Any = None, inputs: dict[str, Any] | None = None, stop_before_critical: bool = False
-             ) -> dict[str, Any]:
+             on_event: Any = None, inputs: dict[str, Any] | None = None, stop_before_critical: bool = False,
+             video: bool = True) -> dict[str, Any]:
     """저장한 과제를 새 브라우저로 처음부터 실행한다. TEST용 비밀 값은 임시 파일에만 두고 바로 지운다.
 
     on_event(로그 한 줄 dict): 실행 중 단계 시작/끝/실패를 바로 알려 준다 (앱 화면에 단계별로 보이기).
@@ -624,6 +624,17 @@ def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, ti
         env["A360KIT_STOP_BEFORE_CRITICAL"] = "1"
     else:
         env.pop("A360KIT_STOP_BEFORE_CRITICAL", None)
+    # 영상: 이번 TEST가 끝까지 성공했을 때만 과제 폴더에 남긴다. 지난 영상은 지금 코드와 다를 수 있어 시작할 때 지운다
+    from .docgen import VIDEO_NAME
+
+    for old in out_dir.glob(Path(VIDEO_NAME).stem + "*" + Path(VIDEO_NAME).suffix):
+        old.unlink(missing_ok=True)
+    vdir = out_dir / ".studio" / "video"
+    shutil.rmtree(vdir, ignore_errors=True)
+    if video:
+        env["A360KIT_RECORD_VIDEO_DIR"] = str(vdir)
+    else:
+        env.pop("A360KIT_RECORD_VIDEO_DIR", None)
     out = out_dir / ".studio" / "test_output.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
@@ -661,9 +672,21 @@ def test_run(out_dir: Path, secrets: dict[str, dict[str, str]] | None = None, ti
             _time.sleep(0.3)
     finally:
         os.remove(tmp)
-    if not out.exists():
-        return {"status": "error", "error": {"message": "실행 결과 파일이 만들어지지 않았습니다 (시간 초과 또는 실행 실패)"}, "steps": []}
-    return json.loads(out.read_text(encoding="utf-8"))
+    res = (json.loads(out.read_text(encoding="utf-8")) if out.exists() else
+           {"status": "error", "error": {"message": "실행 결과 파일이 만들어지지 않았습니다 (시간 초과 또는 실행 실패)"}, "steps": []})
+    saved: list[str] = []
+    try:
+        if res.get("status") == "success":  # 제출 직전에 멈춘 것, 실패한 것은 남기지 않는다
+            clips = sorted(p for p in vdir.glob("*.avi") if p.stat().st_size > 0)
+            for i, clip in enumerate(clips, 1):
+                dest = out_dir / (VIDEO_NAME if i == 1 else f"{Path(VIDEO_NAME).stem}_{i}{Path(VIDEO_NAME).suffix}")
+                shutil.move(str(clip), str(dest))
+                saved.append(dest.name)
+    except OSError:
+        pass
+    shutil.rmtree(vdir, ignore_errors=True)
+    res["videos"] = saved
+    return res
 
 
 # ---- 명령 창용 ------------------------------------------------------------------

@@ -116,9 +116,40 @@ def test_read_on_one_site_and_type_into_another_then_loop_and_reopen(eng, site, 
     eng.submit("test", {"inputs": {"vendor": "한빛상사"}})
     t = eng.wait_idle(180)["test"]
     assert t["ok"] and t["stopped"] and t["stopped_at"] == "2. 전표 입력" and not t["can_repair"]
+    video = task / "TEST_영상.avi"
+    assert not t["videos"] and not video.exists()  # 제출 직전에 멈춘 TEST는 영상을 남기지 않는다
     eng.submit("test", {"inputs": {"vendor": "한빛상사"}, "real": True})
     t = eng.wait_idle(180)["test"]
     assert t["ok"] and not t["stopped"] and t["result"]["금액"] == "15,000"
+    assert t["videos"] == ["TEST_영상.avi"] and video.stat().st_size > 0  # 끝까지 성공한 TEST만 과제 폴더에 영상이 남는다
+    assert not (task / ".studio" / "video").exists()
+
+    # 과제 설명서: 단계, 필요한 값이 쉬운 말로 적힌다. 만들 때 넣은 값과 읽은 값은 적지 않는다
+    doc = (task / "과제_설명서.md").read_text(encoding="utf-8")
+    assert "### 2. 전표 입력" in doc and "읽은 값 `금액`" in doc and "되돌릴 수 없는 버튼" in doc and "입력 값 `vendor`" in doc
+    assert "한빛상사" not in doc and "15,000" not in doc
+
+    # 성공 기준: 맨 끝에서 확인한다. 안 맞으면 실패로 끝나고 영상도 지운다
+    eng.submit("set_plan", {"about": "전날 금액을 읽어 전표를 넣는다", "done": {"when": "value", "var": "금액", "op": "eq", "value": "0"}})
+    eng.wait_idle()
+    eng.submit("save")
+    bad = eng.wait_idle()["result"]["files"]
+    assert "with step('끝났는지 확인'):" in bad["main.py"] and 'code="NOT_DONE"' in bad["main.py"]
+    assert "전날 금액을 읽어 전표를 넣는다" in bad["과제_설명서.md"] and "맨 끝에서 읽은 값 '금액'이(가) '0'와 같을 때만 성공" in bad["과제_설명서.md"]
+    eng.submit("test", {"inputs": {"vendor": "한빛상사"}, "real": True})
+    t = eng.wait_idle(180)["test"]
+    assert not t["ok"] and t["failed_step"] == "끝났는지 확인" and not t["videos"] and not video.exists()
+    eng.submit("set_plan", {"done": {"when": "text", "text": "한빛상사|15,000", "target": "ACC"}})
+    eng.wait_idle()
+    eng.submit("save")
+    assert "page_acc.expect(text='한빛상사|15,000')" in eng.wait_idle()["result"]["files"]["main.py"]
+    eng.submit("test", {"inputs": {"vendor": "한빛상사"}, "real": True})
+    t = eng.wait_idle(180)["test"]
+    assert t["ok"] and t["steps"][-1]["name"] == "끝났는지 확인" and video.exists()
+    eng.submit("set_plan", {"about": "", "done": None})
+    eng.wait_idle()
+    eng.submit("save")
+    assert eng.wait_idle()["result"]["files"]["main.py"] == code
 
     # 값 정하기: 거래처는 엑셀 열에서, 구분은 없음. 반복: 전표 입력 단계를 CSV 줄마다. 조건: 저장 버튼이 보일 때만
     csv = tmp_path / "거래처.csv"

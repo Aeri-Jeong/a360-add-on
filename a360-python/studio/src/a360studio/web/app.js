@@ -58,8 +58,9 @@
     if (stage === 5 && S.result) {
       const t = S.test, ok = t && !t.running && (t.ok || t.stopped);
       $("doneBox").innerHTML = ok
-        ? (t.stopped ? "<b>제출 직전까지 TEST에 성공한 과제입니다.</b> 되돌릴 수 없는 버튼은 아직 실제로 눌러 보지 않았습니다. 아래 폴더를 A360에서 돌리면 됩니다."
-                     : "<b>TEST 실행에 성공한 과제입니다.</b> 아래 폴더를 A360에서 돌리면 됩니다.")
+        ? (t.stopped ? "<b>제출 직전까지 TEST에 성공한 과제입니다.</b> 되돌릴 수 없는 버튼은 아직 실제로 눌러 보지 않았습니다. 아래 폴더를 A360에서 돌리면 됩니다. TEST 영상은 끝까지 성공한 TEST만 저장하므로 아직 없습니다."
+                     : "<b>TEST 실행에 성공한 과제입니다.</b> 아래 폴더를 A360에서 돌리면 됩니다."
+                       + ((t.videos || []).length ? " 폴더에 TEST 영상(" + esc(t.videos.join(", ")) + ")과 과제 설명서(과제_설명서.md)가 같이 있습니다." : " 폴더에 과제 설명서(과제_설명서.md)가 같이 있습니다."))
         : "<b>아직 TEST 실행에 성공하지 않았습니다.</b> 4. TEST 실행으로 돌아가 먼저 돌려 보는 것이 좋습니다.";
     }
   }
@@ -288,7 +289,8 @@
     const word = (s) => (s.ok === null ? "실행 중" : s.ok ? "성공" : "실패");
     const last = !t || t.running ? "" : t.stopped
       ? `<li class="ok"><b>제출 직전까지 성공</b><br>'${esc(t.stopped_at || "")}' 단계의 되돌릴 수 없는 버튼은 누르지 않고 멈췄습니다. 끝까지 해 보려면 위 체크를 켜고 다시 실행하세요.</li>`
-      : `<li class="${t.ok ? "ok" : "bad"}"><b>${t.ok ? "TEST 실행 성공" : "TEST 실행 실패"}</b>${t.error ? "<br>" + esc(t.error) : ""}</li>`;
+      : `<li class="${t.ok ? "ok" : "bad"}"><b>${t.ok ? "TEST 실행 성공" : "TEST 실행 실패"}</b>${t.error ? "<br>" + esc(t.error) : ""}${
+          t.ok && (t.videos || []).length ? "<br>이번 TEST의 브라우저 화면 영상을 과제 폴더에 저장했습니다: " + esc(t.videos.join(", ")) : ""}</li>`;
     $("testList").innerHTML = !t ? "" :
       t.steps.map((s) => `<li class="${cls(s)}">${word(s)} · ${esc(s.name)}${s.error ? "<br>" + esc(s.error) : ""}</li>`).join("") + last;
     $("btnRepair").hidden = !(t && t.can_repair);
@@ -447,7 +449,32 @@
       </details>`;
     }).join("") || `<p class="muted">단계가 없습니다.</p>`;
     valuesKey = "";  // 단계 칸을 새로 그렸으니 그 안의 값 줄도 다시 채운다
+    // 과제 설명과 성공 기준
+    const d = plan.done || {}, webs = ((S.project && S.project.targets) || []).filter((t) => t.kind === "web");
+    const fill = (id, opts, v) => { $(id).innerHTML = opts.map(([a, b]) => `<option value="${esc(a)}" ${String(a) === String(v ?? "") ? "selected" : ""}>${esc(b)}</option>`).join(""); };
+    fill("doneTarget", webs.map((t) => [t.name, t.name + " 화면에"]), d.target || (webs[webs.length - 1] || {}).name);
+    $("doneTarget").hidden = webs.length < 2;
+    fill("doneKey", keyOpts, d.key);
+    fill("doneVar", varOpts, d.var);
+    fill("doneOp", Object.entries(OPS), d.op || "eq");
+    $("doneWhen").value = d.when || "";
+    if (document.activeElement !== $("doneText")) $("doneText").value = d.when === "text" ? d.text || "" : $("doneText").value;
+    if (document.activeElement !== $("doneVal")) $("doneVal").value = d.when === "value" ? d.value ?? "" : $("doneVal").value;
+    if (document.activeElement !== $("aboutText")) $("aboutText").value = plan.about || "";
+    showDone();
   }
+  function showDone() {
+    document.querySelectorAll("#doneBox2 [data-d]").forEach((el) => { el.hidden = el.dataset.d !== $("doneWhen").value; });
+  }
+  $("cardDone").addEventListener("change", (ev) => {
+    if (ev.target.id === "aboutText") return cmd("set_plan", { about: $("aboutText").value });
+    showDone();
+    const when = $("doneWhen").value;
+    if (!when) return cmd("set_plan", { done: null });
+    if (when === "text") { if ($("doneText").value.trim()) cmd("set_plan", { done: { when, text: $("doneText").value, target: $("doneTarget").value } }); }
+    else if (when === "exists") { if ($("doneKey").value) cmd("set_plan", { done: { when, key: $("doneKey").value } }); }
+    else if ($("doneVar").value) cmd("set_plan", { done: { when, var: $("doneVar").value, op: $("doneOp").value, value: $("doneVal").value } });
+  });
   $("btnHeaders").onclick = () => cmd("excel_headers", { path: $("loopPath").value });
   $("stepRules").addEventListener("change", (ev) => {
     const box = ev.target.closest("details.stepq");
